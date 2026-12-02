@@ -1158,8 +1158,189 @@ function renderGraficosFinanceiro(dozeMeses,trintaDias){
     options:opcoesComuns
   });
 }
-async function carregarFinanceiro(){
+// ── FINANCEIRO — abas: DRE anual · Visão geral · Despesas · Premissas ──
+let FIN_ANO=null, FIN_ABA='dre', FIN_DRE=null;
+const brl=n=>(Number(n)||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+const brlNeg=n=>{n=Number(n)||0; return n<0?'<span style="color:var(--red)">('+brl(Math.abs(n))+')</span>':brl(n);};
+const pctFmt=n=>n===null||n===undefined?'—':n.toLocaleString('pt-BR',{maximumFractionDigits:1})+'%';
+const MESES_FIN=['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
+function variacaoTag(v){ if(v===null||v===undefined) return '<span style="color:var(--text3)">sem base</span>'; return '<span style="color:'+(v>=0?'var(--green)':'var(--red)')+';font-weight:700">'+(v>=0?'▲ ':'▼ ')+Math.abs(v).toLocaleString('pt-BR',{maximumFractionDigits:1})+'%</span>'; }
+function carregarFinanceiro(){
   const el=document.getElementById('financeiroContent');
+  el.innerHTML='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px" id="finAbas">'
+    +[['dre','📊 DRE Anual'],['geral','📈 Visão Geral'],['despesas','🧾 Despesas'],['premissas','⚙️ Premissas']].map(a=>'<button class="btn bo btn-sm" data-aba="'+a[0]+'" onclick="finAba(\''+a[0]+'\')">'+a[1]+'</button>').join('')
+    +'</div><div id="finTabConteudo"><div class="empty"><span class="empty-ic">⏳</span><p>Carregando...</p></div></div>';
+  finAba(FIN_ABA);
+}
+function finAba(aba){
+  FIN_ABA=aba;
+  document.querySelectorAll('#finAbas button').forEach(b=>{ const ativa=b.dataset.aba===aba; b.className='btn btn-sm '+(ativa?'bp':'bo'); });
+  if(aba==='dre') carregarDRE(); else if(aba==='geral') carregarVisaoGeralFin(); else if(aba==='despesas') carregarDespesasFin(); else carregarPremissasFin();
+}
+async function carregarDRE(ano){
+  const el=document.getElementById('finTabConteudo');
+  if(ano) FIN_ANO=ano;
+  try{
+    const d=await api('GET','/api/admin/dre'+(FIN_ANO?'?ano='+FIN_ANO:''));
+    FIN_DRE=d; FIN_ANO=d.ano;
+    const t=d.totais, ind=d.indicadores, c=d.comparativo;
+    const card=(l,v,sub,cor)=>'<div class="met-c"><div class="met-l">'+l+'</div><div class="met-v" style="font-size:20px;'+(cor?'color:'+cor:'')+'">'+v+'</div>'+(sub?'<div style="font-size:11px;color:var(--text3);margin-top:4px">'+sub+'</div>':'')+'</div>';
+    const cabMeses=d.meses.map(m=>'<th style="text-align:right'+(m.futuro?';opacity:.45':'')+'">'+MESES_FIN[parseInt(m.mes.slice(5))-1]+'</th>').join('');
+    const linha=(nome,campo,op)=>{ op=op||{}; const sinal=op.neg?-1:1;
+      const cel=(v,fut)=>'<td style="text-align:right;white-space:nowrap'+(fut?';opacity:.45':'')+(op.cor?';color:'+op.cor:'')+'">'+(op.neg?brlNeg(v*sinal):brlNeg(v))+'</td>';
+      return '<tr style="'+(op.forte?'font-weight:800;background:var(--bg3);':'')+'"><td style="position:sticky;left:0;background:'+(op.forte?'var(--bg3)':'var(--card)')+';white-space:nowrap;padding-left:'+(op.rec?'24':'12')+'px;z-index:1">'+nome+'</td>'
+        +d.meses.map(m=>cel(m[campo],m.futuro)).join('')+'<td style="text-align:right;white-space:nowrap;font-weight:800;border-left:1px solid var(--border)'+(op.cor?';color:'+op.cor:'')+'">'+(op.neg?brlNeg(t[campo]*sinal):brlNeg(t[campo]))+'</td></tr>'; };
+    const catRows=Object.entries(d.despesasPorCategoria).sort((a,b)=>b[1]-a[1]).map(([k,v])=>{
+      return '<tr><td style="position:sticky;left:0;background:var(--card);padding-left:40px;white-space:nowrap;color:var(--text2);z-index:1">'+esc(k)+'</td>'
+        +d.meses.map(m=>'<td style="text-align:right;color:var(--text2);'+(m.futuro?'opacity:.45':'')+'">'+(m.despesasPorCategoria[k]?brlNeg(-m.despesasPorCategoria[k]):'—')+'</td>').join('')
+        +'<td style="text-align:right;font-weight:700;border-left:1px solid var(--border);color:var(--text2)">'+brlNeg(-v)+'</td></tr>'; }).join('');
+    const metodoNome={pix:'PIX',cartao:'Cartão',boleto:'Boleto',nao_informado:'Não informado (pedidos antigos)'};
+    el.innerHTML=`
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px">
+        <label style="font-size:12px;color:var(--text2);font-weight:600">Ano:</label>
+        <select class="fi" style="width:auto" onchange="carregarDRE(this.value)">${d.anosDisponiveis.map(a=>'<option value="'+a+'"'+(String(a)===String(d.ano)?' selected':'')+'>'+a+'</option>').join('')}</select>
+        <button class="btn bo btn-sm" onclick="baixarCsv('/api/admin/dre.csv?ano=${d.ano}','dre-lota-${d.ano}.csv')">📥 Exportar DRE (CSV)</button>
+      </div>
+      <div class="met-g">
+        ${card('Faturamento do Ano (Receita Líquida)',brl(t.receitaLiquida),'vs '+c.ano+': '+variacaoTag(c.variacao.receitaLiquida),'var(--p2)')}
+        ${card('Lucro Líquido',brlNeg(t.lucroLiquido),'Margem líquida: '+pctFmt(ind.margemLiquidaPercent),t.lucroLiquido>=0?'var(--green)':'var(--red)')}
+        ${card('Volume Transacionado',brl(t.volumeCobrado),t.pedidos+' pedidos · '+t.ingressos+' ingressos · vs '+c.ano+': '+variacaoTag(c.variacao.volumeCobrado))}
+        ${card('Margem de Contribuição',brlNeg(t.margemContribuicao),pctFmt(ind.margemContribuicaoPercent)+' da receita líquida')}
+      </div>
+      <div class="met-g">
+        ${card('Média Mensal (receita líquida)',ind.mediaMensalReceitaLiquida===null?'—':brl(ind.mediaMensalReceitaLiquida),ind.projecaoAnualReceitaLiquida!==null?'Projeção do ano: '+brl(ind.projecaoAnualReceitaLiquida):(d.ano<new Date().getFullYear()?'Ano encerrado':'Ano em andamento'))}
+        ${card('Taxas de Gateway (est.)',brl(t.gateway),pctFmt(ind.gatewayPercentDaReceita)+' da receita líquida')}
+        ${card('Ticket Médio / Receita por Pedido',ind.ticketMedioPedido===null?'—':brl(ind.ticketMedioPedido),'Plataforma fica com '+(ind.receitaPorPedido===null?'—':brl(ind.receitaPorPedido))+' por pedido')}
+        ${card('Ponto de Equilíbrio Mensal',ind.pontoEquilibrioMensal===null?'—':brl(ind.pontoEquilibrioMensal),'Receita líquida/mês p/ cobrir as despesas · Reembolsos: '+pctFmt(ind.taxaReembolsoPercent)+' dos pedidos')}
+      </div>
+      <div class="card">
+        <div class="ct">Receita Líquida × Resultado — mês a mês</div>
+        <div style="position:relative;height:260px"><canvas id="graficoDRE"></canvas></div>
+      </div>
+      <div class="card">
+        <div class="ct">DRE — ${d.ano}</div>
+        <div class="tw" style="overflow-x:auto"><table class="tbl" style="min-width:1100px"><thead><tr><th style="position:sticky;left:0;background:var(--card);z-index:2">Descrição</th>${cabMeses}<th style="text-align:right;border-left:1px solid var(--border)">Total ${d.ano}</th></tr></thead><tbody>
+          ${linha('(+) Receita bruta — taxa administrativa','receitaBruta',{forte:false})}
+          ${linha('(−) Créditos de indicação aplicados','creditos',{neg:true,rec:true})}
+          ${linha('(−) Reembolsos (taxa devolvida)','reembolsos',{neg:true,rec:true})}
+          ${linha('(=) RECEITA LÍQUIDA','receitaLiquida',{forte:true})}
+          ${linha('(−) Taxas de gateway (estimadas)','gateway',{neg:true,rec:true})}
+          ${linha('(−) Impostos sobre receita (estimados)','impostoReceita',{neg:true,rec:true})}
+          ${linha('(=) MARGEM DE CONTRIBUIÇÃO','margemContribuicao',{forte:true})}
+          ${linha('(−) Despesas operacionais','despesas',{neg:true})}
+          ${catRows}
+          ${linha('(=) RESULTADO OPERACIONAL','resultadoOperacional',{forte:true})}
+          ${linha('(−) Imposto sobre o lucro (estimado)','impostoLucro',{neg:true,rec:true})}
+          ${linha('(=) LUCRO LÍQUIDO','lucroLiquido',{forte:true,cor:t.lucroLiquido>=0?'var(--green)':'var(--red)'})}
+        </tbody></table></div>
+        <p style="font-size:11px;color:var(--text3);margin-top:10px;line-height:1.5">A receita da Lota é a <strong>taxa administrativa</strong> (${d.feePercent}% atual) cobrada à parte do comprador — o valor dos ingressos é repasse ao produtor e não entra como receita. Taxas de gateway e impostos são <strong>estimativas</strong> pelas premissas (aba ⚙️ Premissas); confira com o extrato real do Asaas/Mercado Pago e com seu contador. Reembolsos são lançados no mês em que ocorreram. Meses futuros aparecem esmaecidos.</p>
+      </div>
+      <div class="card">
+        <div class="ct">Informativo — Fluxo de Repasses (não é resultado)</div>
+        <div class="met-g" style="margin-bottom:0">
+          ${card('Valor de ingressos vendidos (repasse)',brl(d.repasses.valorIngressosVendidos),'Pertence aos produtores')}
+          ${card('Adiantamentos pagos no ano',brl(d.repasses.adiantamentosPagos),'Já repassado antecipadamente')}
+          ${card('Adiantamentos pendentes',brl(d.repasses.adiantamentosPendentes),'Aguardando pagamento')}
+          ${card('Melhor mês',ind.melhorMes?MESES_FIN[parseInt(ind.melhorMes.mes.slice(5))-1]+' · '+brl(ind.melhorMes.receitaLiquida):'—','Maior receita líquida')}
+        </div>
+      </div>
+      <div class="card">
+        <div class="ct">Resultado por Evento — ${d.ano}</div>
+        <div class="tw">${d.porEvento.length?'<table class="tbl"><thead><tr><th>Evento</th><th>Produtor</th><th>Pedidos</th><th>Volume</th><th>Receita bruta</th><th>Créditos</th><th>Reembolsos</th><th>Receita líquida</th><th>Gateway (est.)</th><th>Contribuição</th></tr></thead><tbody>'
+          +d.porEvento.map(e=>'<tr><td>'+esc(e.eventoNome)+'</td><td>'+esc(e.organizadorNome)+'</td><td>'+e.pedidos+'</td><td>'+brl(e.volume)+'</td><td>'+brl(e.receitaBruta)+'</td><td>'+brl(e.creditos)+'</td><td>'+brl(e.reembolsos)+'</td><td style="color:var(--p2);font-weight:700">'+brl(e.receitaLiquida)+'</td><td>'+brl(e.gateway)+'</td><td style="font-weight:700">'+brlNeg(e.contribuicao)+'</td></tr>').join('')+'</tbody></table>'
+          :'<div class="empty" style="padding:20px"><p>Nenhuma venda em '+d.ano+'.</p></div>'}</div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px">
+        <div class="card"><div class="ct">Top Produtores (receita líquida)</div><div class="tw">${d.porProdutor.length?'<table class="tbl"><thead><tr><th>Produtor</th><th>Eventos</th><th>Volume</th><th>Receita</th></tr></thead><tbody>'+d.porProdutor.map(p=>'<tr><td>'+esc(p.produtorNome)+'</td><td>'+p.eventos+'</td><td>'+brl(p.volume)+'</td><td style="color:var(--p2);font-weight:700">'+brl(p.receitaLiquida)+'</td></tr>').join('')+'</tbody></table>':'<p style="font-size:12px;color:var(--text3)">Sem dados.</p>'}</div></div>
+        <div class="card"><div class="ct">Por Forma de Pagamento</div><div class="tw">${d.porMetodo.length?'<table class="tbl"><thead><tr><th>Método</th><th>Pedidos</th><th>Volume</th><th>Gateway (est.)</th></tr></thead><tbody>'+d.porMetodo.map(m=>'<tr><td>'+(metodoNome[m.metodo]||esc(m.metodo))+'</td><td>'+m.pedidos+'</td><td>'+brl(m.volume)+'</td><td>'+brl(m.gateway)+'</td></tr>').join('')+'</tbody></table><p style="font-size:11px;color:var(--text3);margin-top:8px">Pedidos feitos antes desta atualização não registram o método; usam a taxa "outros".</p>':'<p style="font-size:12px;color:var(--text3)">Sem dados.</p>'}</div></div>
+      </div>`;
+    renderGraficoDRE(d.meses);
+  }catch(e){ el.innerHTML='<div class="empty"><p>'+esc(e.message)+'</p></div>'; }
+}
+function renderGraficoDRE(meses){
+  if(typeof Chart==='undefined') return;
+  if(CHART_MENSAL) CHART_MENSAL.destroy();
+  CHART_MENSAL=new Chart(document.getElementById('graficoDRE'),{
+    type:'bar',
+    data:{labels:meses.map(m=>MESES_FIN[parseInt(m.mes.slice(5))-1]),datasets:[
+      {label:'Receita líquida',data:meses.map(m=>m.receitaLiquida),backgroundColor:'#E8961A99'},
+      {label:'Despesas + custos',data:meses.map(m=>m.gateway+m.impostoReceita+m.despesas),backgroundColor:'#F8717199'},
+      {type:'line',label:'Lucro líquido',data:meses.map(m=>m.lucroLiquido),borderColor:'#4ADE80',backgroundColor:'#4ADE8033',tension:0.3}
+    ]},
+    options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},
+      scales:{x:{ticks:{color:'#A09880'},grid:{color:'#2A2822'}},y:{ticks:{color:'#A09880',callback:v=>'R$'+v},grid:{color:'#2A2822'}}},
+      plugins:{legend:{labels:{color:'#F0EDE8'}}}}
+  });
+}
+// ── Aba Despesas ──
+async function carregarDespesasFin(){
+  const el=document.getElementById('finTabConteudo');
+  try{
+    const d=await api('GET','/api/admin/dre/despesas');
+    const hoje=new Date().toISOString().slice(0,10);
+    el.innerHTML=`
+      <div class="card">
+        <div class="ct">Novo lançamento de despesa</div>
+        <p style="font-size:12px;color:var(--text3);margin-bottom:12px">Despesas da própria plataforma (servidor, ferramentas, anúncios, equipe…). Entram no DRE no mês da data informada. Marque "mensal" para custos fixos que se repetem todo mês.</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px">
+          <div class="fg"><label>Descrição</label><input class="fi" id="dpDesc" maxlength="120" style="width:100%" placeholder="Ex.: Railway — servidor"></div>
+          <div class="fg"><label>Categoria</label><select class="fi" id="dpCat" style="width:100%">${d.categorias.map(c=>'<option>'+esc(c)+'</option>').join('')}</select></div>
+          <div class="fg"><label>Valor (R$)</label><input class="fi" id="dpValor" inputmode="decimal" style="width:100%" placeholder="0,00"></div>
+          <div class="fg"><label>Data (ou início)</label><input class="fi" id="dpData" type="date" value="${hoje}" style="width:100%"></div>
+          <div class="fg"><label><input type="checkbox" id="dpRec" onchange="document.getElementById('dpFimWrap').style.display=this.checked?'block':'none'"> Repete todo mês</label>
+            <div id="dpFimWrap" style="display:none;margin-top:6px"><label>Até (opcional)</label><input class="fi" id="dpFim" type="month" style="width:100%"></div></div>
+        </div>
+        <button class="btn bp" onclick="salvarDespesaFin()">Adicionar despesa</button>
+      </div>
+      <div class="card"><div class="ct">Lançamentos</div><div class="tw">${d.despesas.length?'<table class="tbl"><thead><tr><th>Data</th><th>Descrição</th><th>Categoria</th><th>Valor</th><th>Recorrência</th><th></th></tr></thead><tbody>'
+        +d.despesas.map(x=>'<tr><td>'+x.data.split('-').reverse().join('/')+'</td><td>'+esc(x.descricao)+'</td><td>'+esc(x.categoria)+'</td><td style="font-weight:700">'+brl(x.valor)+'</td><td>'+(x.recorrente?'🔁 Mensal'+(x.fimRecorrencia?' até '+x.fimRecorrencia.split('-').reverse().join('/'):''):'Única')+'</td><td><button class="btn bo btn-sm" onclick="excluirDespesaFin(\''+x.id+'\')">Excluir</button></td></tr>').join('')+'</tbody></table>'
+        :'<div class="empty" style="padding:20px"><p>Nenhuma despesa lançada ainda. Sem despesas, o DRE mostra só receita e custos de venda.</p></div>'}</div></div>`;
+  }catch(e){ el.innerHTML='<div class="empty"><p>'+esc(e.message)+'</p></div>'; }
+}
+async function salvarDespesaFin(){
+  const b={descricao:document.getElementById('dpDesc').value,categoria:document.getElementById('dpCat').value,valor:document.getElementById('dpValor').value,data:document.getElementById('dpData').value,recorrente:document.getElementById('dpRec').checked,fimRecorrencia:document.getElementById('dpFim')?.value||null};
+  try{ await api('POST','/api/admin/dre/despesas',b); toast('Despesa lançada!','ok'); carregarDespesasFin(); }
+  catch(e){ toast(e.message,'err'); }
+}
+async function excluirDespesaFin(id){
+  if(!confirm('Excluir este lançamento? Ele sai do DRE de todos os meses.')) return;
+  try{ await api('DELETE','/api/admin/dre/despesas/'+id); toast('Lançamento excluído.','ok'); carregarDespesasFin(); }
+  catch(e){ toast(e.message,'err'); }
+}
+// ── Aba Premissas ──
+async function carregarPremissasFin(){
+  const el=document.getElementById('finTabConteudo');
+  try{
+    const d=await api('GET','/api/admin/dre/config'); const p=d.premissas;
+    const campo=(id,label,v,dica)=>'<div class="fg"><label>'+label+'</label><input class="fi" id="pm_'+id+'" inputmode="decimal" value="'+String(v).replace('.',',')+'" style="width:100%">'+(dica?'<div style="font-size:10px;color:var(--text3);margin-top:3px">'+dica+'</div>':'')+'</div>';
+    el.innerHTML=`<div class="card">
+      <div class="ct">Premissas do DRE</div>
+      <p style="font-size:12px;color:var(--text3);margin-bottom:14px;line-height:1.5">O sistema não recebe o extrato real do gateway nem do contador, então taxas e impostos do DRE são <strong>estimados</strong> com estes percentuais. Ajuste conforme o seu contrato com o Asaas/Mercado Pago e o seu regime tributário (ex.: Simples Nacional). Mudar aqui recalcula o DRE de todos os períodos.</p>
+      <div style="font-size:12px;font-weight:700;margin-bottom:8px">Impostos</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
+        ${campo('impostoReceitaPercent','Imposto sobre a receita (%)',p.impostoReceitaPercent,'Simples/ISS etc. sobre a receita líquida')}
+        ${campo('impostoLucroPercent','Imposto sobre o lucro (%)',p.impostoLucroPercent,'0 se já estiver incluso no item acima')}
+      </div>
+      <div style="font-size:12px;font-weight:700;margin:10px 0 8px">Taxas do gateway (cobradas sobre o valor total pago pelo comprador)</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
+        ${campo('gatewayPixPercent','PIX — % do valor',p.gatewayPixPercent)}${campo('gatewayPixFixo','PIX — fixo por cobrança (R$)',p.gatewayPixFixo)}
+        ${campo('gatewayCartaoPercent','Cartão — % do valor',p.gatewayCartaoPercent)}${campo('gatewayCartaoFixo','Cartão — fixo por cobrança (R$)',p.gatewayCartaoFixo)}
+        ${campo('gatewayBoletoPercent','Boleto — % do valor',p.gatewayBoletoPercent)}${campo('gatewayBoletoFixo','Boleto — fixo por cobrança (R$)',p.gatewayBoletoFixo)}
+        ${campo('gatewayOutroPercent','Outros/antigos — % do valor',p.gatewayOutroPercent,'Pedidos sem método registrado')}${campo('gatewayOutroFixo','Outros/antigos — fixo (R$)',p.gatewayOutroFixo)}
+      </div>
+      <button class="btn bp" style="margin-top:6px" onclick="salvarPremissasFin()">Salvar premissas</button>
+    </div>`;
+  }catch(e){ el.innerHTML='<div class="empty"><p>'+esc(e.message)+'</p></div>'; }
+}
+async function salvarPremissasFin(){
+  const ids=['impostoReceitaPercent','impostoLucroPercent','gatewayPixPercent','gatewayPixFixo','gatewayCartaoPercent','gatewayCartaoFixo','gatewayBoletoPercent','gatewayBoletoFixo','gatewayOutroPercent','gatewayOutroFixo'];
+  const b={}; ids.forEach(i=>b[i]=document.getElementById('pm_'+i).value);
+  try{ await api('PUT','/api/admin/dre/config',b); toast('Premissas salvas! O DRE foi recalculado.','ok'); }
+  catch(e){ toast(e.message,'err'); }
+}
+
+async function carregarVisaoGeralFin(){
+  const el=document.getElementById('finTabConteudo');
   try{
     const d=await api('GET','/api/admin/financeiro');
     el.innerHTML=`
