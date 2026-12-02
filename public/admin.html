@@ -1159,7 +1159,7 @@ function renderGraficosFinanceiro(dozeMeses,trintaDias){
   });
 }
 // ── FINANCEIRO — abas: DRE anual · Visão geral · Despesas · Premissas ──
-const ADMIN_BUILD='dre-v2.1'; // precisa bater com BUILD_ID do server.js
+const ADMIN_BUILD='dre-v2.2'; // precisa bater com BUILD_ID do server.js
 let FIN_ANO=null, FIN_ABA='dre', FIN_DRE=null;
 const brl=n=>(Number(n)||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
 const brlNeg=n=>{n=Number(n)||0; return n<0?'<span style="color:var(--red)">('+brl(Math.abs(n))+')</span>':brl(n);};
@@ -1206,7 +1206,7 @@ async function carregarDRE(ano){
       <div class="met-g">
         ${card('Receita da Lota no Ano (taxas, líquida)',brl(t.receitaLiquida),'Taxas brutas '+brl(t.receitaBruta)+' · vs '+c.ano+': '+variacaoTag(c.variacao.receitaLiquida),'var(--p2)')}
         ${card('Lucro Líquido',brlNeg(t.lucroLiquido),'Margem líquida: '+pctFmt(ind.margemLiquidaPercent),t.lucroLiquido>=0?'var(--green)':'var(--red)')}
-        ${card('Volume Transacionado (líquido)',brl(t.volumeLiquido),t.pedidos+' pedidos · '+t.ingressos+' ingressos · Lota fica com '+pctFmt(ind.receitaSobreVolumePercent)+' · vs '+c.ano+': '+variacaoTag(c.variacao.volumeCobrado))}
+        ${card('Volume Transacionado (ingressos)',brl(t.volumeLiquido),t.pedidos+' pedidos · '+t.ingressos+' ingressos · Lota fica com '+pctFmt(ind.receitaSobreVolumePercent)+' · vs '+c.ano+': '+variacaoTag(c.variacao.volume))}
         ${card('Margem de Contribuição',brlNeg(t.margemContribuicao),pctFmt(ind.margemContribuicaoPercent)+' da receita líquida')}
       </div>
       <div class="met-g">
@@ -1216,17 +1216,19 @@ async function carregarDRE(ano){
         ${card('Ponto de Equilíbrio Mensal',ind.pontoEquilibrioMensal===null?'—':brl(ind.pontoEquilibrioMensal),ind.pontoEquilibrioMensal===null?'Lance despesas para calcular':'Receita da Lota/mês p/ pagar '+brl(ind.despesaMensalMedia)+' de despesas ≈ '+ind.pontoEquilibrioPedidos+' pedidos/mês (média atual: '+Math.round(t.pedidos/Math.max(1,Math.min(12,d.ano<new Date().getFullYear()?12:new Date().getMonth()+1)))+')')}
       </div>
       <div class="card">
-        <div class="ct">Como o volume vira receita da Lota — ${d.ano}</div>
-        <div class="tw"><table class="tbl" style="max-width:640px"><tbody>
-          <tr><td>Valor dos ingressos (vai para os produtores)</td><td style="text-align:right">${brl(t.repasseBruto)}</td></tr>
-          <tr><td>(+) Taxa administrativa cobrada à parte (${d.feePercent}% sobre os ingressos)</td><td style="text-align:right">${brl(t.receitaBruta)}</td></tr>
-          <tr><td>(−) Crédito de indicação usado pelos compradores</td><td style="text-align:right">${brlNeg(-t.creditos)}</td></tr>
-          <tr style="font-weight:700"><td>(=) Volume cobrado dos compradores</td><td style="text-align:right">${brl(t.volumeCobrado)}</td></tr>
-          <tr><td>(−) Reembolsado</td><td style="text-align:right">${brlNeg(-t.volumeReembolsado)}</td></tr>
-          <tr style="font-weight:800;background:var(--bg3)"><td>(=) Volume transacionado líquido</td><td style="text-align:right">${brl(t.volumeLiquido)}</td></tr>
+        <div class="ct">Do volume à receita da Lota — ${d.ano}</div>
+        <div class="tw"><table class="tbl" style="max-width:680px"><tbody>
+          <tr><td>Valor dos ingressos vendidos</td><td style="text-align:right">${brl(t.volumeBruto)}</td></tr>
+          <tr><td>(−) Ingressos reembolsados</td><td style="text-align:right">${brlNeg(-t.volumeReembolsado)}</td></tr>
+          <tr style="font-weight:800;background:var(--bg3)"><td>(=) VOLUME TRANSACIONADO</td><td style="text-align:right">${brl(t.volumeLiquido)}</td></tr>
+          <tr><td>Comissão da Lota (${d.feePercent}% sobre o valor dos ingressos)</td><td style="text-align:right">${brl(t.receitaBruta)}</td></tr>
+          <tr><td>(−) Créditos de indicação usados pelos compradores</td><td style="text-align:right">${brlNeg(-t.creditos)}</td></tr>
+          <tr><td>(−) Comissão devolvida em reembolsos</td><td style="text-align:right">${brlNeg(-t.reembolsos)}</td></tr>
+          <tr style="font-weight:800;background:var(--bg3)"><td>(=) RECEITA LÍQUIDA DA LOTA <span style="font-weight:500;color:var(--text3)">(${pctFmt(ind.receitaSobreVolumePercent)} do volume)</span></td><td style="text-align:right">${brl(t.receitaLiquida)}</td></tr>
+          <tr style="color:var(--text3)"><td>Informativo: total que passou pelo Asaas (ingressos + comissão − crédito) — é sobre esse valor que o Asaas cobra a tarifa</td><td style="text-align:right">${brl(t.volumeCobrado)}</td></tr>
         </tbody></table></div>
         <details style="margin-top:12px;font-size:12px;color:var(--text2);line-height:1.6"><summary style="cursor:pointer;font-weight:700;color:var(--text)">Como ler estes números</summary>
-          <p style="margin-top:8px"><strong>Por que a receita não é 10% do volume:</strong> a taxa de ${d.feePercent}% incide só sobre o valor dos ingressos, e o comprador paga ingressos + taxa. Com ${d.feePercent}%, a taxa equivale a ${(d.feePercent/(100+d.feePercent)*100).toLocaleString('pt-BR',{maximumFractionDigits:1})}% do volume cobrado. Da taxa ainda saem créditos de indicação e reembolsos, por isso a receita líquida fica um pouco abaixo disso.</p>
+          <p style="margin-top:8px"><strong>Volume transacionado</strong> é a soma do valor dos ingressos vendidos (líquido de reembolsos). A comissão de ${d.feePercent}% é calculada em cima dele e não é somada a ele. A receita líquida fica um pouco abaixo de ${d.feePercent}% do volume porque dela saem os créditos de indicação usados e as comissões devolvidas em reembolsos.</p>
           <p><strong>Taxas do Asaas:</strong> o Asaas cobra sobre o <em>valor total</em> da cobrança (ingresso + taxa), mas quem paga é a Lota — e a sua receita é só a taxa. Por isso o custo parece alto: PIX e boleto custam um valor fixo por pagamento (padrão R$ 2,15), que pesa muito em ingresso barato. O valor real vem do próprio Asaas (valor cobrado − valor líquido); onde ainda não veio, o DRE usa a estimativa das Premissas.</p>
           <p><strong>Ponto de equilíbrio:</strong> é quanto a Lota precisa de receita por mês para cobrir as despesas fixas. Cada R$ 1 de receita deixa só a margem de contribuição (receita − taxa do Asaas − imposto); a despesa mensal média dividida por essa margem dá o ponto de equilíbrio. Acima dele o mês dá lucro; abaixo, prejuízo.</p>
         </details>
@@ -1264,13 +1266,13 @@ async function carregarDRE(ano){
       </div>
       <div class="card">
         <div class="ct">Resultado por Evento — ${d.ano}</div>
-        <div class="tw">${d.porEvento.length?'<table class="tbl"><thead><tr><th>Evento</th><th>Produtor</th><th>Pedidos</th><th>Volume</th><th>Receita bruta</th><th>Créditos</th><th>Reembolsos</th><th>Receita líquida</th><th>Gateway (est.)</th><th>Contribuição</th></tr></thead><tbody>'
+        <div class="tw">${d.porEvento.length?'<table class="tbl"><thead><tr><th>Evento</th><th>Produtor</th><th>Pedidos</th><th>Volume (ingressos)</th><th>Comissão bruta</th><th>Créditos</th><th>Reembolsos</th><th>Receita líquida</th><th>Gateway (est.)</th><th>Contribuição</th></tr></thead><tbody>'
           +d.porEvento.map(e=>'<tr><td>'+esc(e.eventoNome)+'</td><td>'+esc(e.organizadorNome)+'</td><td>'+e.pedidos+'</td><td>'+brl(e.volume)+'</td><td>'+brl(e.receitaBruta)+'</td><td>'+brl(e.creditos)+'</td><td>'+brl(e.reembolsos)+'</td><td style="color:var(--p2);font-weight:700">'+brl(e.receitaLiquida)+'</td><td>'+brl(e.gateway)+'</td><td style="font-weight:700">'+brlNeg(e.contribuicao)+'</td></tr>').join('')+'</tbody></table>'
           :'<div class="empty" style="padding:20px"><p>Nenhuma venda em '+d.ano+'.</p></div>'}</div>
       </div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px">
-        <div class="card"><div class="ct">Top Produtores (receita líquida)</div><div class="tw">${d.porProdutor.length?'<table class="tbl"><thead><tr><th>Produtor</th><th>Eventos</th><th>Volume</th><th>Receita</th></tr></thead><tbody>'+d.porProdutor.map(p=>'<tr><td>'+esc(p.produtorNome)+'</td><td>'+p.eventos+'</td><td>'+brl(p.volume)+'</td><td style="color:var(--p2);font-weight:700">'+brl(p.receitaLiquida)+'</td></tr>').join('')+'</tbody></table>':'<p style="font-size:12px;color:var(--text3)">Sem dados.</p>'}</div></div>
-        <div class="card"><div class="ct">Por Forma de Pagamento</div><div class="tw">${d.porMetodo.length?'<table class="tbl"><thead><tr><th>Método</th><th>Pedidos</th><th>Volume</th><th>Gateway (est.)</th></tr></thead><tbody>'+d.porMetodo.map(m=>'<tr><td>'+(metodoNome[m.metodo]||esc(m.metodo))+'</td><td>'+m.pedidos+'</td><td>'+brl(m.volume)+'</td><td>'+brl(m.gateway)+'</td></tr>').join('')+'</tbody></table><p style="font-size:11px;color:var(--text3);margin-top:8px">Pedidos feitos antes desta atualização não registram o método; usam a taxa "outros".</p>':'<p style="font-size:12px;color:var(--text3)">Sem dados.</p>'}</div></div>
+        <div class="card"><div class="ct">Top Produtores (receita líquida)</div><div class="tw">${d.porProdutor.length?'<table class="tbl"><thead><tr><th>Produtor</th><th>Eventos</th><th>Volume (ingressos)</th><th>Receita líquida</th></tr></thead><tbody>'+d.porProdutor.map(p=>'<tr><td>'+esc(p.produtorNome)+'</td><td>'+p.eventos+'</td><td>'+brl(p.volume)+'</td><td style="color:var(--p2);font-weight:700">'+brl(p.receitaLiquida)+'</td></tr>').join('')+'</tbody></table>':'<p style="font-size:12px;color:var(--text3)">Sem dados.</p>'}</div></div>
+        <div class="card"><div class="ct">Por Forma de Pagamento</div><div class="tw">${d.porMetodo.length?'<table class="tbl"><thead><tr><th>Método</th><th>Pedidos</th><th>Total cobrado</th><th>Tarifa Asaas</th></tr></thead><tbody>'+d.porMetodo.map(m=>'<tr><td>'+(metodoNome[m.metodo]||esc(m.metodo))+'</td><td>'+m.pedidos+'</td><td>'+brl(m.volume)+'</td><td>'+brl(m.gateway)+'</td></tr>').join('')+'</tbody></table><p style="font-size:11px;color:var(--text3);margin-top:8px">Pedidos feitos antes desta atualização não registram o método; usam a taxa "outros".</p>':'<p style="font-size:12px;color:var(--text3)">Sem dados.</p>'}</div></div>
       </div>`;
     renderGraficoDRE(d.meses);
   }catch(e){ el.innerHTML='<div class="empty"><p>'+esc(e.message)+'</p></div>'; }
@@ -1378,7 +1380,7 @@ async function carregarVisaoGeralFin(){
     const d=await api('GET','/api/admin/financeiro');
     el.innerHTML=`
       <div class="met-g">
-        <div class="met-c"><div class="met-l">Volume Total Transacionado</div><div class="met-v" style="color:var(--green)">R$ ${d.totalReceita.toFixed(2)}</div></div>
+        <div class="met-c"><div class="met-l">Volume Total Transacionado (valor dos ingressos)</div><div class="met-v" style="color:var(--green)">R$ ${d.totalReceita.toFixed(2)}</div><div style="font-size:11px;color:var(--text3);margin-top:4px">Comissão = ${d.totalReceita?(d.totalComissao/d.totalReceita*100).toFixed(1):0}% do volume · o comprador pagou R$ ${d.totalCobrado.toFixed(2)} no total (ingressos + comissão − crédito)</div></div>
         <div class="met-c"><div class="met-l">Comissão Recebida (sua receita)</div><div class="met-v" style="color:var(--p2)">R$ ${d.totalComissao.toFixed(2)}</div></div>
         <div class="met-c"><div class="met-l">Pedidos Pagos</div><div class="met-v">${d.totalPedidos}</div></div>
       </div>
@@ -1395,13 +1397,13 @@ async function carregarVisaoGeralFin(){
           <div class="ct" style="margin-bottom:0">Comissão por Evento</div>
           <button class="btn bo btn-sm" onclick="baixarCsv('/api/admin/financeiro.csv','financeiro-lota-ticketeria.csv')">📥 Exportar relatório completo</button>
         </div>
-        <div class="tw">${d.porEvento.length?'<table class="tbl"><thead><tr><th>Evento</th><th>Produtor</th><th>Pedidos</th><th>Receita Bruta</th><th>Comissão</th></tr></thead><tbody>'
+        <div class="tw">${d.porEvento.length?'<table class="tbl"><thead><tr><th>Evento</th><th>Produtor</th><th>Pedidos</th><th>Volume (ingressos)</th><th>Comissão</th></tr></thead><tbody>'
           +d.porEvento.map(e=>'<tr><td>'+esc(e.eventoNome)+'</td><td>'+esc(e.organizadorNome)+'</td><td>'+e.pedidos+'</td><td>R$'+e.receita.toFixed(2)+'</td><td style="color:var(--p2);font-weight:700">R$'+e.comissao.toFixed(2)+'</td></tr>').join('')+'</tbody></table>'
           :'<div class="empty" style="padding:20px"><p>Nenhuma venda registrada ainda.</p></div>'}</div>
       </div>
       <div class="card">
         <div class="ct">Comissão por Mês</div>
-        <div class="tw">${d.porMes.length?'<table class="tbl"><thead><tr><th>Mês</th><th>Pedidos</th><th>Receita Bruta</th><th>Comissão</th></tr></thead><tbody>'
+        <div class="tw">${d.porMes.length?'<table class="tbl"><thead><tr><th>Mês</th><th>Pedidos</th><th>Volume (ingressos)</th><th>Comissão</th></tr></thead><tbody>'
           +d.porMes.map(m=>'<tr><td>'+m.mes+'</td><td>'+m.pedidos+'</td><td>R$'+m.receita.toFixed(2)+'</td><td style="color:var(--p2);font-weight:700">R$'+m.comissao.toFixed(2)+'</td></tr>').join('')+'</tbody></table>'
           :'<div class="empty" style="padding:20px"><p>Sem dados ainda.</p></div>'}</div>
       </div>`;
