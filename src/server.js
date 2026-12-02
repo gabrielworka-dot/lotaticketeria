@@ -336,6 +336,8 @@ let db = loadDB();
 if (!db.loginAttempts) db.loginAttempts = {};
 if (!db.ticketSlugs) db.ticketSlugs = {};
 if (db.marketplaceFeePercent === undefined) db.marketplaceFeePercent = 10;
+// Premissas do DRE (editáveis na tela Financeiro). Taxas de gateway são ESTIMATIVAS — ajuste conforme o contrato.
+if (!db.dreConfig) db.dreConfig = { impostoReceitaPercent: 6, gatewayPixPercent: 0.99, gatewayPixFixo: 0, gatewayCartaoPercent: 3.49, gatewayCartaoFixo: 0.49, gatewayBoletoPercent: 0, gatewayBoletoFixo: 1.99, gatewayOutroPercent: 2, gatewayOutroFixo: 0, impostoLucroPercent: 0 };
 if (db.provedorPagamento === undefined) db.provedorPagamento = 'mercadopago'; // 'mercadopago' | 'asaas'
 console.log(`✅ Banco carregado: ${db.users.length} usuário(s)`);
 
@@ -379,6 +381,9 @@ let ADIANTAMENTOS = loadColecao('adiantamentos');
 // antecipado), inspirado no modelo usado por casas de show/artistas com clube de fãs.
 let PLANOS = loadColecao('planos');
 let ASSINATURAS = loadColecao('assinaturas');
+// Despesas da PRÓPRIA plataforma (infraestrutura, marketing, pessoal, etc.) — alimentam o DRE do admin.
+let DESPESAS_PLAT = loadColecao('despesas_plataforma');
+function persistDespesasPlat() { saveColecao('despesas_plataforma', DESPESAS_PLAT); }
 function persistEventos() { saveColecao('eventos', EVENTOS); }
 function persistPedidos() { saveColecao('pedidos', cifrarCpfPedidos(PEDIDOS)); }
 function persistFollows() { saveColecao('follows', FOLLOWS); }
@@ -472,7 +477,7 @@ app.post('/api/auth/registro', rateLimit(60000, 20), async (req, res) => {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'E-mail inválido.' });
   if (ehProdutor && !nomePublicoInformado) return res.status(400).json({ error: 'Nome público obrigatório para produtores.' });
   if (ehProdutor && !cpfCnpj) return res.status(400).json({ error: 'CPF ou CNPJ obrigatório para produtores.' });
-  if (db.users.find(u => u.email === email)) return res.status(400).json({ error: 'E-mail já cadastrado.' });
+  if (db.users.find(u => u.email === email)) return res.status(400).json({ error: 'Este e-mail já tem cadastro. Entre com sua senha ou toque em "Esqueci minha senha".', contaExistente: true });
   // Pega erro de digitação ("gmial.com", ".con") e domínio que não existe ANTES de criar a conta — senão
   // o código de confirmação vai pra um endereço que não existe, e a pessoa fica esperando pra sempre.
   const validacaoEmail = await validarEmailParaCadastro(email);
@@ -1199,9 +1204,14 @@ app.post('/api/auth/esqueci-senha', rateLimit(60000, 5), async (req, res) => {
   const user = db.users.find(u => u.email === email);
   console.log(`Recuperação de senha solicitada para "${email}" — conta encontrada: ${user ? 'sim' : 'NÃO'}`);
   if (user) {
-    const token = jwt.sign({ uid: user.id, tipo: 'reset' }, JWT_SECRET, { expiresIn: '30m' });
+    // `ph` amarra o link à senha ATUAL: depois que a senha é trocada, o mesmo link não funciona mais (uso único).
+    const token = jwt.sign({ uid: user.id, tipo: 'reset', ph: crypto.createHash('sha256').update(String(user.senha || '')).digest('hex').slice(0, 16) }, JWT_SECRET, { expiresIn: '30m' });
     const host = req.get('host'); const proto = req.get('x-forwarded-proto') || 'https';
-    const link = `${proto}://${host}/redefinir-senha.html?token=${token}`;
+    // `retorno`: página pra onde a pessoa volta depois de trocar a senha (ex.: o evento que ela estava comprando).
+    // Só aceita caminho interno simples — nunca uma URL externa (evita redirecionamento malicioso).
+    const retornoBruto = String(req.body.retorno || '');
+    const retorno = /^\/[A-Za-z0-9\-_\/.]{0,120}$/.test(retornoBruto) && !retornoBruto.includes('//') ? retornoBruto : '';
+    const link = `${proto}://${host}/redefinir-senha.html?token=${token}${retorno ? '&retorno=' + encodeURIComponent(retorno) : ''}`;
     const html = `<div style="background:#0F0E0C;padding:32px 20px;font-family:Arial,sans-serif;color:#F0EDE8;"><div style="max-width:480px;margin:0 auto;">
       <div style="margin-bottom:20px;"><img src="${proto}://${host}/logo-header.png" alt="Lota" height="28" style="vertical-align:middle;margin-right:8px"><span style="font-size:20px;font-weight:800;color:#C47B14;vertical-align:middle;">Lota</span></div>
       <h2 style="font-size:18px;margin-bottom:12px;">Redefinir sua senha</h2>
@@ -1223,7 +1233,17 @@ app.post('/api/auth/redefinir-senha', rateLimit(60000, 10), (req, res) => {
   if (dec.tipo !== 'reset') return res.status(400).json({ error: 'Link inválido.' });
   const user = db.users.find(u => u.id === dec.uid);
   if (!user) return res.status(400).json({ error: 'Usuário não encontrado.' });
+  if (dec.ph && dec.ph !== crypto.createHash('sha256').update(String(user.senha || '')).digest('hex').slice(0, 16)) {
+    return res.status(400).json({ error: 'Este link já foi usado. Solicite um novo em "Esqueci minha senha".' });
+  }
   user.senha = bcrypt.hashSync(novaSenha, 12);
+  // Quem abriu o link recebeu o e-mail → o endereço está provado. Evita cliente preso sem conseguir confirmar o cadastro.
+  if (!user.emailVerificado) {
+    user.emailVerificado = true;
+    delete user.emailVerificacaoCodigo; delete user.emailVerificacaoExpira; delete user.emailVerificacaoTentativas;
+  }
+  user.sessoesInvalidasAntesDe = Date.now(); // derruba logins antigos dessa conta
+  registrarAuditoria(user, 'redefiniu_senha', { ip: ipDoCliente(req) });
   saveDB(db);
   res.json({ ok: true });
 });
@@ -3274,7 +3294,7 @@ app.post('/api/public/checkout', rateLimit(60000, 20), async (req, res) => {
     const pedidoBase = {
       id: pedidoId, eventoId: ev.id, status: 'pendente',
       comprador: { nome: sanitize(comprador.nome,100), email: comprador.email, telefone: sanitize(comprador.telefone||'',30), cpf: cpfLimpo },
-      compradorUserId, provedorPagamento: db.provedorPagamento,
+      compradorUserId, provedorPagamento: db.provedorPagamento, metodoEscolhido: ['pix','cartao','boleto'].includes(req.body.metodo) ? req.body.metodo : null,
       itens: itensDetalhados, subtotal, desconto, valorIngressos, taxaAdministrativa, creditoAplicado, total, cupomUsado: cupomObj?.codigo || null, promoterRef: promoterObj?.id || null,
       mpPaymentId: null, tickets: [], createdAt: new Date().toISOString(),
       assinaturaBeneficioId: assinaturaAtivaDoProdutor?.id || null, cortesiaAssinaturaUsada, cortesiaAssinaturaDebitada: false,
@@ -4886,6 +4906,229 @@ app.get('/api/admin/financeiro', auth, adminOnly, (req, res) => {
   }
 
   res.json({ totalReceita, totalComissao, totalPedidos: pedidosPagos.length, porEvento, porMes: porMesTodos, ultimos12Meses, ultimos30Dias });
+});
+
+// ── DRE DA PLATAFORMA — demonstração do resultado do exercício (admin) ──
+// Receita da Lota = taxa administrativa cobrada À PARTE do comprador (o produtor recebe 100% do ingresso).
+// O valor dos ingressos é repasse (passa pela conta, mas NÃO é receita da plataforma) e aparece só como informativo.
+// Taxas de gateway e impostos são ESTIMADOS pelas premissas editáveis (db.dreConfig), pois o sistema não recebe
+// o extrato real do Asaas/Mercado Pago. Despesas operacionais vêm dos lançamentos manuais (DESPESAS_PLAT).
+const CATEGORIAS_DESPESA = ['Infraestrutura e servidor', 'Software e ferramentas', 'Marketing e anúncios', 'Pessoal e pró-labore', 'Contabilidade e jurídico', 'Tarifas bancárias', 'Impostos fixos / taxas', 'Outras despesas'];
+const MESES_ABREV = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
+const mesBR = iso => new Date(new Date(iso).getTime() - 3 * 3600 * 1000).toISOString().slice(0, 7); // fuso de Brasília
+const taxaDoPedido = p => p.taxaAdministrativa !== undefined ? (p.taxaAdministrativa || 0) : (p.marketplaceFee || 0);
+const valorProdutorPedido = p => p.valorIngressos !== undefined ? (p.valorIngressos || 0) : ((p.total || 0) - taxaDoPedido(p));
+function custoGatewayPedido(p, cfg) {
+  if (!(p.total > 0) || p.mpPaymentId === 'CORTESIA') return 0;
+  const m = p.metodoEscolhido === 'pix' ? ['gatewayPixPercent', 'gatewayPixFixo'] : p.metodoEscolhido === 'cartao' ? ['gatewayCartaoPercent', 'gatewayCartaoFixo'] : p.metodoEscolhido === 'boleto' ? ['gatewayBoletoPercent', 'gatewayBoletoFixo'] : ['gatewayOutroPercent', 'gatewayOutroFixo'];
+  return p.total * (cfg[m[0]] || 0) / 100 + (cfg[m[1]] || 0);
+}
+function despesasDoMes(chaveMes, hojeMes) {
+  const lista = [];
+  DESPESAS_PLAT.forEach(d => {
+    const mesIni = (d.data || '').slice(0, 7);
+    if (!mesIni) return;
+    if (!d.recorrente) { if (mesIni === chaveMes) lista.push(d); return; }
+    if (chaveMes >= mesIni && (!d.fimRecorrencia || chaveMes <= d.fimRecorrencia) && chaveMes <= hojeMes) lista.push(d);
+  });
+  return lista;
+}
+function calcularDRE(ano) {
+  const cfg = { impostoReceitaPercent: 0, impostoLucroPercent: 0, ...db.dreConfig };
+  const hojeMes = mesBR(new Date().toISOString());
+  const vazioMes = () => ({ pedidos: 0, ingressos: 0, volumeCobrado: 0, repasseProdutores: 0, taxaBruta: 0, creditos: 0, reembolsos: 0, qtdReembolsos: 0, gateway: 0 });
+  const meses = Array.from({ length: 12 }, () => vazioMes());
+  const porEvento = {}, porProdutor = {}, porMetodo = {};
+  const pagosOuReemb = PEDIDOS.filter(p => (p.status === 'pago' || p.status === 'reembolsado') && p.total > 0 && p.mpPaymentId !== 'CORTESIA');
+  pagosOuReemb.forEach(p => {
+    const dataPag = p.pagoEm || p.createdAt;
+    if (mesBR(dataPag).slice(0, 4) === String(ano)) {
+      const m = meses[parseInt(mesBR(dataPag).slice(5, 7)) - 1];
+      const taxa = taxaDoPedido(p), cred = p.creditoAplicado || 0, gw = custoGatewayPedido(p, cfg);
+      m.pedidos++; m.ingressos += (p.tickets || []).length || (p.itens || []).reduce((s, it) => s + it.qtd, 0);
+      m.volumeCobrado += p.total; m.repasseProdutores += valorProdutorPedido(p); m.taxaBruta += taxa; m.creditos += cred; m.gateway += gw;
+      const ev = EVENTOS.find(e => e.id === p.eventoId);
+      const e = porEvento[p.eventoId] = porEvento[p.eventoId] || { eventoId: p.eventoId, eventoNome: ev?.nome || '—', organizadorId: ev?.organizadorId, pedidos: 0, volume: 0, taxaBruta: 0, creditos: 0, reembolsos: 0, gateway: 0 };
+      e.pedidos++; e.volume += p.total; e.taxaBruta += taxa; e.creditos += cred; e.gateway += gw;
+      const met = p.metodoEscolhido || 'nao_informado';
+      const mt = porMetodo[met] = porMetodo[met] || { metodo: met, pedidos: 0, volume: 0, gateway: 0 };
+      mt.pedidos++; mt.volume += p.total; mt.gateway += gw;
+    }
+    if (p.status === 'reembolsado' && p.reembolsadoEm && mesBR(p.reembolsadoEm).slice(0, 4) === String(ano)) {
+      const m = meses[parseInt(mesBR(p.reembolsadoEm).slice(5, 7)) - 1];
+      const perdida = Math.max(0, taxaDoPedido(p) - (p.creditoAplicado || 0));
+      m.reembolsos += perdida; m.qtdReembolsos++;
+      const e = porEvento[p.eventoId]; if (e) e.reembolsos += perdida;
+    }
+  });
+  // Monta linhas mensais do DRE
+  const dreMeses = meses.map((m, i) => {
+    const chave = `${ano}-${String(i + 1).padStart(2, '0')}`;
+    const futuro = chave > hojeMes;
+    const receitaLiquida = m.taxaBruta - m.creditos - m.reembolsos;
+    const impostoReceita = receitaLiquida * (cfg.impostoReceitaPercent || 0) / 100; // reembolso reduz a base
+    const margemContribuicao = receitaLiquida - m.gateway - impostoReceita;
+    const lancs = futuro ? [] : despesasDoMes(chave, hojeMes);
+    const despesasPorCategoria = {};
+    lancs.forEach(d => { despesasPorCategoria[d.categoria] = (despesasPorCategoria[d.categoria] || 0) + d.valor; });
+    const despesas = lancs.reduce((s, d) => s + d.valor, 0);
+    const resultadoOperacional = margemContribuicao - despesas;
+    return {
+      mes: chave, futuro, pedidos: m.pedidos, ingressos: m.ingressos, volumeCobrado: r2(m.volumeCobrado), repasseProdutores: r2(m.repasseProdutores),
+      receitaBruta: r2(m.taxaBruta), creditos: r2(m.creditos), reembolsos: r2(m.reembolsos), qtdReembolsos: m.qtdReembolsos, receitaLiquida: r2(receitaLiquida),
+      gateway: r2(m.gateway), impostoReceita: r2(impostoReceita), margemContribuicao: r2(margemContribuicao),
+      despesas: r2(despesas), despesasPorCategoria: Object.fromEntries(Object.entries(despesasPorCategoria).map(([k, v]) => [k, r2(v)])),
+      resultadoOperacional: r2(resultadoOperacional), impostoLucro: 0, lucroLiquido: r2(resultadoOperacional)
+    };
+  });
+  // Imposto sobre o lucro só incide se o ANO fechar positivo (rateado pelo resultado de cada mês)
+  if (dreMeses.reduce((s, m) => s + m.resultadoOperacional, 0) > 0 && cfg.impostoLucroPercent > 0) dreMeses.forEach(m => { m.impostoLucro = r2(m.resultadoOperacional * cfg.impostoLucroPercent / 100); m.lucroLiquido = r2(m.resultadoOperacional - m.impostoLucro); });
+  const soma = campo => r2(dreMeses.reduce((s, m) => s + (m[campo] || 0), 0));
+  const totais = {};
+  ['pedidos', 'ingressos', 'volumeCobrado', 'repasseProdutores', 'receitaBruta', 'creditos', 'reembolsos', 'qtdReembolsos', 'receitaLiquida', 'gateway', 'impostoReceita', 'margemContribuicao', 'despesas', 'resultadoOperacional', 'impostoLucro', 'lucroLiquido'].forEach(c => totais[c] = soma(c));
+  const despesasPorCategoria = {};
+  dreMeses.forEach(m => Object.entries(m.despesasPorCategoria).forEach(([k, v]) => { despesasPorCategoria[k] = r2((despesasPorCategoria[k] || 0) + v); }));
+  const mesesDecorridos = String(ano) < hojeMes.slice(0, 4) ? 12 : String(ano) === hojeMes.slice(0, 4) ? parseInt(hojeMes.slice(5, 7)) : 0;
+  const mesesComVenda = dreMeses.filter(m => m.receitaLiquida !== 0 || m.pedidos > 0);
+  const melhorMes = mesesComVenda.length ? mesesComVenda.reduce((a, b) => b.receitaLiquida > a.receitaLiquida ? b : a) : null;
+  const pct = (a, b) => b ? r2(a / b * 100) : null;
+  const indicadores = {
+    margemContribuicaoPercent: pct(totais.margemContribuicao, totais.receitaLiquida),
+    margemLiquidaPercent: pct(totais.lucroLiquido, totais.receitaLiquida),
+    takeRatePercent: pct(totais.receitaBruta, totais.repasseProdutores), // taxa adm. ÷ valor de ingressos
+    gatewayPercentDaReceita: pct(totais.gateway, totais.receitaLiquida),
+    ticketMedioPedido: totais.pedidos ? r2(totais.volumeCobrado / totais.pedidos) : null,
+    receitaPorPedido: totais.pedidos ? r2(totais.receitaLiquida / totais.pedidos) : null,
+    ticketsVendidos: totais.ingressos,
+    taxaReembolsoPercent: totais.pedidos ? r2(totais.qtdReembolsos / totais.pedidos * 100) : null,
+    mediaMensalReceitaLiquida: mesesDecorridos ? r2(totais.receitaLiquida / mesesDecorridos) : null,
+    projecaoAnualReceitaLiquida: mesesDecorridos && mesesDecorridos < 12 ? r2(totais.receitaLiquida / mesesDecorridos * 12) : null,
+    pontoEquilibrioMensal: (() => { const mc = totais.receitaLiquida ? totais.margemContribuicao / totais.receitaLiquida : 0; const desp = mesesDecorridos ? totais.despesas / mesesDecorridos : 0; return mc > 0 && desp > 0 ? r2(desp / mc) : null; })(),
+    melhorMes: melhorMes ? { mes: melhorMes.mes, receitaLiquida: melhorMes.receitaLiquida } : null
+  };
+  // Comparativo com ano anterior (só totais principais, sem recursão infinita)
+  const anoAnt = calcularTotaisSimples(ano - 1, cfg, hojeMes);
+  const variacao = (a, b) => b ? r2((a - b) / Math.abs(b) * 100) : null;
+  const comparativo = { ano: ano - 1, ...anoAnt, variacao: { receitaLiquida: variacao(totais.receitaLiquida, anoAnt.receitaLiquida), volumeCobrado: variacao(totais.volumeCobrado, anoAnt.volumeCobrado), pedidos: variacao(totais.pedidos, anoAnt.pedidos), lucroLiquido: variacao(totais.lucroLiquido, anoAnt.lucroLiquido) } };
+  // Repasses (informativo — não é resultado)
+  const adiantPagos = r2(ADIANTAMENTOS.filter(a => a.status === 'pago' && (a.pagoEm || a.createdAt || '').slice(0, 4) === String(ano)).reduce((s, a) => s + (a.valor || 0), 0));
+  const adiantPendentes = r2(ADIANTAMENTOS.filter(a => a.status === 'pendente').reduce((s, a) => s + (a.valor || 0), 0));
+  const eventosLista = Object.values(porEvento).map(e => {
+    const receitaLiquida = e.taxaBruta - e.creditos - e.reembolsos;
+    const prod = db.users.find(u => u.id === e.organizadorId);
+    return { eventoId: e.eventoId, eventoNome: e.eventoNome, organizadorNome: prod?.nomePublico || prod?.nome || '—', pedidos: e.pedidos, volume: r2(e.volume), receitaBruta: r2(e.taxaBruta), creditos: r2(e.creditos), reembolsos: r2(e.reembolsos), receitaLiquida: r2(receitaLiquida), gateway: r2(e.gateway), contribuicao: r2(receitaLiquida - e.gateway - receitaLiquida * (cfg.impostoReceitaPercent || 0) / 100) };
+  }).sort((a, b) => b.receitaLiquida - a.receitaLiquida);
+  const produtores = {};
+  eventosLista.forEach(e => { const k = e.organizadorNome; produtores[k] = produtores[k] || { produtorNome: k, eventos: 0, volume: 0, receitaLiquida: 0 }; produtores[k].eventos++; produtores[k].volume += e.volume; produtores[k].receitaLiquida += e.receitaLiquida; });
+  const anosDisponiveis = (() => { const set = new Set([hojeMes.slice(0, 4)]); pagosOuReemb.forEach(p => set.add(mesBR(p.pagoEm || p.createdAt).slice(0, 4))); DESPESAS_PLAT.forEach(d => d.data && set.add(d.data.slice(0, 4))); return [...set].sort().reverse(); })();
+  return {
+    ano, anosDisponiveis, geradoEm: new Date().toISOString(), premissas: cfg, feePercent: db.marketplaceFeePercent || 10,
+    meses: dreMeses, totais, despesasPorCategoria, indicadores, comparativo,
+    repasses: { valorIngressosVendidos: totais.repasseProdutores, adiantamentosPagos: adiantPagos, adiantamentosPendentes: adiantPendentes },
+    porEvento: eventosLista, porProdutor: Object.values(produtores).map(p => ({ ...p, volume: r2(p.volume), receitaLiquida: r2(p.receitaLiquida) })).sort((a, b) => b.receitaLiquida - a.receitaLiquida).slice(0, 15),
+    porMetodo: Object.values(porMetodo).map(m => ({ ...m, volume: r2(m.volume), gateway: r2(m.gateway) })).sort((a, b) => b.volume - a.volume),
+    categoriasDespesa: CATEGORIAS_DESPESA
+  };
+}
+function calcularTotaisSimples(ano, cfg, hojeMes) {
+  let receitaLiquida = 0, volumeCobrado = 0, pedidos = 0, gateway = 0, despesas = 0;
+  PEDIDOS.forEach(p => {
+    if (!(p.status === 'pago' || p.status === 'reembolsado') || !(p.total > 0) || p.mpPaymentId === 'CORTESIA') return;
+    if (mesBR(p.pagoEm || p.createdAt).slice(0, 4) === String(ano)) { pedidos++; volumeCobrado += p.total; receitaLiquida += taxaDoPedido(p) - (p.creditoAplicado || 0); gateway += custoGatewayPedido(p, cfg); }
+    if (p.status === 'reembolsado' && p.reembolsadoEm && mesBR(p.reembolsadoEm).slice(0, 4) === String(ano)) receitaLiquida -= Math.max(0, taxaDoPedido(p) - (p.creditoAplicado || 0));
+  });
+  for (let i = 1; i <= 12; i++) { const ch = `${ano}-${String(i).padStart(2, '0')}`; if (ch <= hojeMes) despesas += despesasDoMes(ch, hojeMes).reduce((s, d) => s + d.valor, 0); }
+  const imposto = receitaLiquida * (cfg.impostoReceitaPercent || 0) / 100;
+  const resOp = receitaLiquida - gateway - imposto - despesas;
+  const lucroLiquido = resOp - (resOp > 0 ? resOp * (cfg.impostoLucroPercent || 0) / 100 : 0);
+  return { receitaLiquida: r2(receitaLiquida), volumeCobrado: r2(volumeCobrado), pedidos, lucroLiquido: r2(lucroLiquido) };
+}
+app.get('/api/admin/dre', auth, adminOnly, (req, res) => {
+  const anoAtual = parseInt(mesBR(new Date().toISOString()).slice(0, 4));
+  const ano = parseInt(req.query.ano) || anoAtual;
+  if (ano < 2020 || ano > anoAtual + 1) return res.status(400).json({ error: 'Ano inválido.' });
+  res.json(calcularDRE(ano));
+});
+app.get('/api/admin/dre/config', auth, adminOnly, (req, res) => res.json({ premissas: db.dreConfig, categorias: CATEGORIAS_DESPESA }));
+app.put('/api/admin/dre/config', auth, adminOnly, (req, res) => {
+  const campos = ['impostoReceitaPercent', 'impostoLucroPercent', 'gatewayPixPercent', 'gatewayPixFixo', 'gatewayCartaoPercent', 'gatewayCartaoFixo', 'gatewayBoletoPercent', 'gatewayBoletoFixo', 'gatewayOutroPercent', 'gatewayOutroFixo'];
+  const novo = { ...db.dreConfig };
+  for (const c of campos) {
+    if (req.body[c] === undefined) continue;
+    const v = parseFloat(String(req.body[c]).replace(',', '.'));
+    const limite = c.endsWith('Percent') ? 100 : 1000;
+    if (!isFinite(v) || v < 0 || v > limite) return res.status(400).json({ error: `Valor inválido em ${c}.` });
+    novo[c] = v;
+  }
+  const antes = db.dreConfig; db.dreConfig = novo; saveDB(db);
+  registrarAuditoria(req.user, 'alterou_premissas_dre', { antes, depois: novo });
+  res.json({ ok: true, premissas: novo });
+});
+function limparDespesa(b) {
+  const valor = Math.round((parseFloat(String(b.valor).replace(',', '.')) || 0) * 100) / 100;
+  const data = /^\d{4}-\d{2}-\d{2}$/.test(b.data || '') ? b.data : null;
+  const categoria = CATEGORIAS_DESPESA.includes(b.categoria) ? b.categoria : 'Outras despesas';
+  const fim = /^\d{4}-\d{2}$/.test(b.fimRecorrencia || '') ? b.fimRecorrencia : null;
+  return { erro: !(valor > 0) ? 'Informe um valor maior que zero.' : !data ? 'Informe a data.' : !sanitize(b.descricao || '', 120) ? 'Informe a descrição.' : null,
+    d: { data, categoria, descricao: sanitize(b.descricao || '', 120), valor, recorrente: !!b.recorrente, fimRecorrencia: b.recorrente ? fim : null } };
+}
+app.get('/api/admin/dre/despesas', auth, adminOnly, (req, res) => res.json({ despesas: [...DESPESAS_PLAT].sort((a, b) => (b.data || '').localeCompare(a.data || '')), categorias: CATEGORIAS_DESPESA }));
+app.post('/api/admin/dre/despesas', auth, adminOnly, (req, res) => {
+  const { erro, d } = limparDespesa(req.body);
+  if (erro) return res.status(400).json({ error: erro });
+  const nova = { id: uuidv4(), ...d, criadoPor: req.user.nome, createdAt: new Date().toISOString() };
+  DESPESAS_PLAT.push(nova); persistDespesasPlat();
+  registrarAuditoria(req.user, 'lancou_despesa_plataforma', { descricao: nova.descricao, valor: nova.valor, categoria: nova.categoria });
+  res.status(201).json({ despesa: nova });
+});
+app.put('/api/admin/dre/despesas/:id', auth, adminOnly, (req, res) => {
+  const atual = DESPESAS_PLAT.find(x => x.id === req.params.id);
+  if (!atual) return res.status(404).json({ error: 'Lançamento não encontrado.' });
+  const { erro, d } = limparDespesa(req.body);
+  if (erro) return res.status(400).json({ error: erro });
+  Object.assign(atual, d, { editadoPor: req.user.nome, editadoEm: new Date().toISOString() }); persistDespesasPlat();
+  registrarAuditoria(req.user, 'editou_despesa_plataforma', { id: atual.id, descricao: atual.descricao, valor: atual.valor });
+  res.json({ despesa: atual });
+});
+app.delete('/api/admin/dre/despesas/:id', auth, adminOnly, (req, res) => {
+  const i = DESPESAS_PLAT.findIndex(x => x.id === req.params.id);
+  if (i < 0) return res.status(404).json({ error: 'Lançamento não encontrado.' });
+  const [rem] = DESPESAS_PLAT.splice(i, 1); persistDespesasPlat();
+  registrarAuditoria(req.user, 'excluiu_despesa_plataforma', { descricao: rem.descricao, valor: rem.valor });
+  res.json({ ok: true });
+});
+app.get('/api/admin/dre.csv', auth, adminOnly, (req, res) => {
+  const ano = parseInt(req.query.ano) || parseInt(mesBR(new Date().toISOString()).slice(0, 4));
+  const d = calcularDRE(ano);
+  const f = n => (Number(n) || 0).toFixed(2).replace('.', ',');
+  const cab = ['Linha', ...d.meses.map(m => MESES_ABREV[parseInt(m.mes.slice(5)) - 1] + '/' + String(ano).slice(2)), 'TOTAL ' + ano];
+  const linha = (nome, campo, sinal = 1) => [nome, ...d.meses.map(m => f(m[campo] * sinal)), f(d.totais[campo] * sinal)];
+  const linhas = [
+    ['DRE — LOTA TICKETERIA — ' + ano], ['Emitido em', new Date().toLocaleString('pt-BR')], ['Premissas', `Imposto s/ receita ${d.premissas.impostoReceitaPercent}% · Imposto s/ lucro ${d.premissas.impostoLucroPercent}% · taxas de gateway estimadas`], [''], cab,
+    linha('(+) Receita bruta — taxa administrativa', 'receitaBruta'),
+    linha('(−) Créditos de indicação aplicados', 'creditos', -1),
+    linha('(−) Reembolsos (taxa devolvida)', 'reembolsos', -1),
+    linha('(=) RECEITA LÍQUIDA', 'receitaLiquida'),
+    linha('(−) Taxas de gateway (estimadas)', 'gateway', -1),
+    linha('(−) Impostos sobre receita (estimados)', 'impostoReceita', -1),
+    linha('(=) MARGEM DE CONTRIBUIÇÃO', 'margemContribuicao'),
+    linha('(−) Despesas operacionais', 'despesas', -1),
+    linha('(=) RESULTADO OPERACIONAL', 'resultadoOperacional'),
+    linha('(−) Imposto sobre lucro (estimado)', 'impostoLucro', -1),
+    linha('(=) LUCRO LÍQUIDO', 'lucroLiquido'), [''],
+    ['Informativo (não é receita da plataforma)'],
+    linha('Volume cobrado dos compradores', 'volumeCobrado'),
+    linha('Repasse a produtores (valor dos ingressos)', 'repasseProdutores'),
+    linha('Pedidos pagos', 'pedidos'), linha('Ingressos', 'ingressos'), [''],
+    ['Despesas por categoria'], ...Object.entries(d.despesasPorCategoria).map(([k, v]) => [k, f(v)]), [''],
+    ['Por evento', 'Produtor', 'Pedidos', 'Volume', 'Receita bruta', 'Créditos', 'Reembolsos', 'Receita líquida', 'Gateway est.', 'Contribuição'],
+    ...d.porEvento.map(e => [e.eventoNome, e.organizadorNome, e.pedidos, f(e.volume), f(e.receitaBruta), f(e.creditos), f(e.reembolsos), f(e.receitaLiquida), f(e.gateway), f(e.contribuicao)])
+  ];
+  const csv = linhas.map(r => r.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(';')).join('\r\n');
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="dre-lota-${ano}.csv"`);
+  res.send('﻿' + csv);
 });
 
 // Financeiro do PRODUTOR — mesmo formato do financeiro do admin, mas só com os próprios eventos, e
