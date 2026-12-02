@@ -1159,6 +1159,7 @@ function renderGraficosFinanceiro(dozeMeses,trintaDias){
   });
 }
 // ── FINANCEIRO — abas: DRE anual · Visão geral · Despesas · Premissas ──
+const ADMIN_BUILD='dre-v2.1'; // precisa bater com BUILD_ID do server.js
 let FIN_ANO=null, FIN_ABA='dre', FIN_DRE=null;
 const brl=n=>(Number(n)||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
 const brlNeg=n=>{n=Number(n)||0; return n<0?'<span style="color:var(--red)">('+brl(Math.abs(n))+')</span>':brl(n);};
@@ -1195,23 +1196,40 @@ async function carregarDRE(ano){
         +d.meses.map(m=>'<td style="text-align:right;color:var(--text2);'+(m.futuro?'opacity:.45':'')+'">'+(m.despesasPorCategoria[k]?brlNeg(-m.despesasPorCategoria[k]):'—')+'</td>').join('')
         +'<td style="text-align:right;font-weight:700;border-left:1px solid var(--border);color:var(--text2)">'+brlNeg(-v)+'</td></tr>'; }).join('');
     const metodoNome={pix:'PIX',cartao:'Cartão',boleto:'Boleto',nao_informado:'Não informado (pedidos antigos)'};
-    el.innerHTML=`
+    el.innerHTML=(d.build!==ADMIN_BUILD?'<div style="background:rgba(248,113,113,.15);border:1px solid var(--red);border-radius:10px;padding:10px 14px;margin-bottom:14px;font-size:12px;color:var(--red)">⚠️ Arquivos fora de sincronia: o servidor está na versão <strong>'+esc(d.build||'?')+'</strong> e esta tela na <strong>'+ADMIN_BUILD+'</strong>. Suba <strong>os dois</strong> arquivos (src/server.js e public/admin.html) e aguarde o deploy terminar.</div>':'')+`
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px">
         <label style="font-size:12px;color:var(--text2);font-weight:600">Ano:</label>
         <select class="fi" style="width:auto" onchange="carregarDRE(this.value)">${d.anosDisponiveis.map(a=>'<option value="'+a+'"'+(String(a)===String(d.ano)?' selected':'')+'>'+a+'</option>').join('')}</select>
         <button class="btn bo btn-sm" onclick="baixarCsv('/api/admin/dre.csv?ano=${d.ano}','dre-lota-${d.ano}.csv')">📥 Exportar DRE (CSV)</button>
+        <span style="font-size:10px;color:var(--text3)">versão ${esc(d.build||'')}</span>
       </div>
       <div class="met-g">
-        ${card('Faturamento do Ano (Receita Líquida)',brl(t.receitaLiquida),'vs '+c.ano+': '+variacaoTag(c.variacao.receitaLiquida),'var(--p2)')}
+        ${card('Receita da Lota no Ano (taxas, líquida)',brl(t.receitaLiquida),'Taxas brutas '+brl(t.receitaBruta)+' · vs '+c.ano+': '+variacaoTag(c.variacao.receitaLiquida),'var(--p2)')}
         ${card('Lucro Líquido',brlNeg(t.lucroLiquido),'Margem líquida: '+pctFmt(ind.margemLiquidaPercent),t.lucroLiquido>=0?'var(--green)':'var(--red)')}
-        ${card('Volume Transacionado',brl(t.volumeCobrado),t.pedidos+' pedidos · '+t.ingressos+' ingressos · vs '+c.ano+': '+variacaoTag(c.variacao.volumeCobrado))}
+        ${card('Volume Transacionado (líquido)',brl(t.volumeLiquido),t.pedidos+' pedidos · '+t.ingressos+' ingressos · Lota fica com '+pctFmt(ind.receitaSobreVolumePercent)+' · vs '+c.ano+': '+variacaoTag(c.variacao.volumeCobrado))}
         ${card('Margem de Contribuição',brlNeg(t.margemContribuicao),pctFmt(ind.margemContribuicaoPercent)+' da receita líquida')}
       </div>
       <div class="met-g">
         ${card('Média Mensal (receita líquida)',ind.mediaMensalReceitaLiquida===null?'—':brl(ind.mediaMensalReceitaLiquida),ind.projecaoAnualReceitaLiquida!==null?'Projeção do ano: '+brl(ind.projecaoAnualReceitaLiquida):(d.ano<new Date().getFullYear()?'Ano encerrado':'Ano em andamento'))}
-        ${card('Taxas de Gateway (est.)',brl(t.gateway),pctFmt(ind.gatewayPercentDaReceita)+' da receita líquida')}
+        ${card('Taxas do Asaas',brl(t.gateway),pctFmt(ind.gatewayPercentDaReceita)+' da receita da Lota · '+pctFmt(ind.gatewayPercentDoVolume)+' do volume<br>'+(ind.pedidosSemTaxaReal===0&&t.pedidos>0?'✅ todas reais (extrato Asaas)':ind.pedidosComTaxaReal+' reais · '+ind.pedidosSemTaxaReal+' estimadas'))}
         ${card('Ticket Médio / Receita por Pedido',ind.ticketMedioPedido===null?'—':brl(ind.ticketMedioPedido),'Plataforma fica com '+(ind.receitaPorPedido===null?'—':brl(ind.receitaPorPedido))+' por pedido')}
-        ${card('Ponto de Equilíbrio Mensal',ind.pontoEquilibrioMensal===null?'—':brl(ind.pontoEquilibrioMensal),'Receita líquida/mês p/ cobrir as despesas · Reembolsos: '+pctFmt(ind.taxaReembolsoPercent)+' dos pedidos')}
+        ${card('Ponto de Equilíbrio Mensal',ind.pontoEquilibrioMensal===null?'—':brl(ind.pontoEquilibrioMensal),ind.pontoEquilibrioMensal===null?'Lance despesas para calcular':'Receita da Lota/mês p/ pagar '+brl(ind.despesaMensalMedia)+' de despesas ≈ '+ind.pontoEquilibrioPedidos+' pedidos/mês (média atual: '+Math.round(t.pedidos/Math.max(1,Math.min(12,d.ano<new Date().getFullYear()?12:new Date().getMonth()+1)))+')')}
+      </div>
+      <div class="card">
+        <div class="ct">Como o volume vira receita da Lota — ${d.ano}</div>
+        <div class="tw"><table class="tbl" style="max-width:640px"><tbody>
+          <tr><td>Valor dos ingressos (vai para os produtores)</td><td style="text-align:right">${brl(t.repasseBruto)}</td></tr>
+          <tr><td>(+) Taxa administrativa cobrada à parte (${d.feePercent}% sobre os ingressos)</td><td style="text-align:right">${brl(t.receitaBruta)}</td></tr>
+          <tr><td>(−) Crédito de indicação usado pelos compradores</td><td style="text-align:right">${brlNeg(-t.creditos)}</td></tr>
+          <tr style="font-weight:700"><td>(=) Volume cobrado dos compradores</td><td style="text-align:right">${brl(t.volumeCobrado)}</td></tr>
+          <tr><td>(−) Reembolsado</td><td style="text-align:right">${brlNeg(-t.volumeReembolsado)}</td></tr>
+          <tr style="font-weight:800;background:var(--bg3)"><td>(=) Volume transacionado líquido</td><td style="text-align:right">${brl(t.volumeLiquido)}</td></tr>
+        </tbody></table></div>
+        <details style="margin-top:12px;font-size:12px;color:var(--text2);line-height:1.6"><summary style="cursor:pointer;font-weight:700;color:var(--text)">Como ler estes números</summary>
+          <p style="margin-top:8px"><strong>Por que a receita não é 10% do volume:</strong> a taxa de ${d.feePercent}% incide só sobre o valor dos ingressos, e o comprador paga ingressos + taxa. Com ${d.feePercent}%, a taxa equivale a ${(d.feePercent/(100+d.feePercent)*100).toLocaleString('pt-BR',{maximumFractionDigits:1})}% do volume cobrado. Da taxa ainda saem créditos de indicação e reembolsos, por isso a receita líquida fica um pouco abaixo disso.</p>
+          <p><strong>Taxas do Asaas:</strong> o Asaas cobra sobre o <em>valor total</em> da cobrança (ingresso + taxa), mas quem paga é a Lota — e a sua receita é só a taxa. Por isso o custo parece alto: PIX e boleto custam um valor fixo por pagamento (padrão R$ 2,15), que pesa muito em ingresso barato. O valor real vem do próprio Asaas (valor cobrado − valor líquido); onde ainda não veio, o DRE usa a estimativa das Premissas.</p>
+          <p><strong>Ponto de equilíbrio:</strong> é quanto a Lota precisa de receita por mês para cobrir as despesas fixas. Cada R$ 1 de receita deixa só a margem de contribuição (receita − taxa do Asaas − imposto); a despesa mensal média dividida por essa margem dá o ponto de equilíbrio. Acima dele o mês dá lucro; abaixo, prejuízo.</p>
+        </details>
       </div>
       <div class="card">
         <div class="ct">Receita Líquida × Resultado — mês a mês</div>
@@ -1315,22 +1333,37 @@ async function carregarPremissasFin(){
     const campo=(id,label,v,dica)=>'<div class="fg"><label>'+label+'</label><input class="fi" id="pm_'+id+'" inputmode="decimal" value="'+String(v).replace('.',',')+'" style="width:100%">'+(dica?'<div style="font-size:10px;color:var(--text3);margin-top:3px">'+dica+'</div>':'')+'</div>';
     el.innerHTML=`<div class="card">
       <div class="ct">Premissas do DRE</div>
-      <p style="font-size:12px;color:var(--text3);margin-bottom:14px;line-height:1.5">O sistema não recebe o extrato real do gateway nem do contador, então taxas e impostos do DRE são <strong>estimados</strong> com estes percentuais. Ajuste conforme o seu contrato com o Asaas/Mercado Pago e o seu regime tributário (ex.: Simples Nacional). Mudar aqui recalcula o DRE de todos os períodos.</p>
+      <p style="font-size:12px;color:var(--text3);margin-bottom:14px;line-height:1.5">As taxas do Asaas vêm <strong>reais</strong> do próprio Asaas (valor cobrado − valor líquido) para os pedidos já sincronizados; estes campos valem só como <strong>estimativa</strong> para os que ainda não vieram. Os padrões são a tabela pública do Asaas (PIX e boleto R$ 2,15 por pagamento; cartão 3,49% + R$ 0,49 — assume parcelado em 2 a 3x; à vista é 2,99%) — confira o seu contrato em Asaas › Menu do usuário › Taxas (nos 3 primeiros meses existe taxa promocional). O imposto sobre a receita continua sendo estimativa: confirme com o seu contador.</p><div style="margin-bottom:14px"><button class="btn bo btn-sm" id="btnSyncAsaas" onclick="sincronizarTaxasAsaas()">🔄 Buscar tarifas reais dos pedidos antigos no Asaas</button> <span id="syncAsaasMsg" style="font-size:12px;color:var(--text3)"></span></div><p style="display:none"></p>
       <div style="font-size:12px;font-weight:700;margin-bottom:8px">Impostos</div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
         ${campo('impostoReceitaPercent','Imposto sobre a receita (%)',p.impostoReceitaPercent,'Simples/ISS etc. sobre a receita líquida')}
         ${campo('impostoLucroPercent','Imposto sobre o lucro (%)',p.impostoLucroPercent,'0 se já estiver incluso no item acima')}
       </div>
-      <div style="font-size:12px;font-weight:700;margin:10px 0 8px">Taxas do gateway (cobradas sobre o valor total pago pelo comprador)</div>
+      <div style="font-size:12px;font-weight:700;margin:10px 0 8px">Estimativa das taxas do Asaas (sobre o valor total pago pelo comprador)</div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
         ${campo('gatewayPixPercent','PIX — % do valor',p.gatewayPixPercent)}${campo('gatewayPixFixo','PIX — fixo por cobrança (R$)',p.gatewayPixFixo)}
-        ${campo('gatewayCartaoPercent','Cartão — % do valor',p.gatewayCartaoPercent)}${campo('gatewayCartaoFixo','Cartão — fixo por cobrança (R$)',p.gatewayCartaoFixo)}
+        ${campo('gatewayCartaoPercent','Cartão — % do valor',p.gatewayCartaoPercent,'Asaas: 2,99% à vista · 3,49% em 2–6x')}${campo('gatewayCartaoFixo','Cartão — fixo por cobrança (R$)',p.gatewayCartaoFixo)}
         ${campo('gatewayBoletoPercent','Boleto — % do valor',p.gatewayBoletoPercent)}${campo('gatewayBoletoFixo','Boleto — fixo por cobrança (R$)',p.gatewayBoletoFixo)}
-        ${campo('gatewayOutroPercent','Outros/antigos — % do valor',p.gatewayOutroPercent,'Pedidos sem método registrado')}${campo('gatewayOutroFixo','Outros/antigos — fixo (R$)',p.gatewayOutroFixo)}
+        ${campo('gatewayOutroPercent','Outros/antigos — % do valor',p.gatewayOutroPercent,'Pedidos sem método e sem dado do Asaas')}${campo('gatewayOutroFixo','Outros/antigos — fixo (R$)',p.gatewayOutroFixo)}
       </div>
       <button class="btn bp" style="margin-top:6px" onclick="salvarPremissasFin()">Salvar premissas</button>
     </div>`;
   }catch(e){ el.innerHTML='<div class="empty"><p>'+esc(e.message)+'</p></div>'; }
+}
+async function sincronizarTaxasAsaas(){
+  const btn=document.getElementById('btnSyncAsaas'), msg=document.getElementById('syncAsaasMsg');
+  btn.disabled=true; let ok=0, sem=0, falha=0;
+  try{
+    for(let i=0;i<30;i++){
+      msg.textContent='Buscando no Asaas… '+ok+' atualizados';
+      const r=await api('POST','/api/admin/dre/sincronizar-taxas-asaas',{});
+      ok+=r.atualizados; sem+=r.semDados; falha+=r.falhas;
+      if(!r.restantes || (r.atualizados===0 && r.semDados===0)) break;
+    }
+    msg.textContent='Pronto: '+ok+' pedidos com tarifa real'+(sem?', '+sem+' sem dado no Asaas':'')+(falha?', '+falha+' falhas (tente de novo)':'')+'.';
+    toast('Tarifas sincronizadas.','ok');
+  }catch(e){ msg.textContent=''; toast(e.message,'err'); }
+  btn.disabled=false;
 }
 async function salvarPremissasFin(){
   const ids=['impostoReceitaPercent','impostoLucroPercent','gatewayPixPercent','gatewayPixFixo','gatewayCartaoPercent','gatewayCartaoFixo','gatewayBoletoPercent','gatewayBoletoFixo','gatewayOutroPercent','gatewayOutroFixo'];
