@@ -1303,7 +1303,8 @@ app.get('/api/meus-ingressos', auth, (req, res) => {
 
 // Pagamentos agora são recebidos numa ÚNICA conta da plataforma (não mais OAuth por produtor).
 // O valor devido a cada produtor é calculado internamente e pago por PIX manual via pedido de adiantamento.
-const MP_PLATFORM_TOKEN = process.env.MP_ACCESS_TOKEN || '';
+// Tira espaços, quebras de linha e aspas coladas junto do valor no Railway (token em branco/com lixo = 401 "authorization value not present")
+const MP_PLATFORM_TOKEN = (process.env.MP_ACCESS_TOKEN || '').trim().replace(/^["']+|["']+$/g, '').trim();
 const MP_PUBLIC_KEY = process.env.MP_PUBLIC_KEY || '';
 function isTestToken(token) { return /^TEST-/i.test(token || ''); }
 
@@ -5973,4 +5974,4 @@ setInterval(async () => {
       console.log(`[Reembolso Bar] ${eventosProcessados} evento(s) processado(s), ${pessoasReembolsadas} pessoa(s) reembolsada(s), total R$ ${valorTotalReembolsado.toFixed(2)}.`);
     }
   } catch (e) { console.error('[Reembolso Bar] Erro geral na rotina:', e.message); }
-}, 6 * 60 * 60 * 1000);
+}, 6 * 60 * 60 * 1000)
