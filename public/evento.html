@@ -418,6 +418,7 @@ function renderEvento(){
       <div class="total-row"><span>Subtotal</span><span id="subtotalVal">R$ 0,00</span></div>
       <div class="total-row" id="descontoRow" style="display:none"><span>Desconto</span><span id="descontoVal" style="color:var(--green)">- R$ 0,00</span></div>
       <div class="total-row" id="taxaRow" style="display:none"><span>Taxa administrativa</span><span id="taxaVal">R$ 0,00</span></div>
+      <div class="total-row" id="taxaPagRow" style="display:none"><span id="taxaPagLabel">Taxa de pagamento</span><span id="taxaPagVal">R$ 0,00</span></div>
       <div class="total-row" id="creditoRow" style="display:none;align-items:center">
         <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px"><input type="checkbox" id="usarCreditoCheck" onchange="atualizarTotal()"> Usar meu crédito (R$ <span id="creditoDisponivelTxt">0,00</span>)</label>
         <span id="creditoDescontoVal" style="color:var(--green)">- R$ 0,00</span>
@@ -442,8 +443,17 @@ function renderEvento(){
       <div class="err" id="errGateAuth"></div>
       <div id="areaGateLogin">
         <div class="fg"><label>E-mail</label><input class="fi" id="gLoginEmail" type="email" placeholder="seu@email.com"></div>
-        <div class="fg"><label>Senha</label><input class="fi" id="gLoginSenha" type="password" placeholder="Sua senha"></div>
+        <div class="fg"><label>Senha</label><input class="fi" id="gLoginSenha" type="password" placeholder="Sua senha" autocomplete="current-password"></div>
         <button class="btn" type="button" onclick="fazerLoginGate()">Entrar →</button>
+        <div style="text-align:center;margin-top:12px"><a href="#" onclick="abrirEsqueciGate();return false" style="font-size:13px;font-weight:700;color:var(--p2);text-decoration:underline">🔑 Esqueci minha senha</a></div>
+      </div>
+      <!-- Recuperar senha sem sair da página de compra -->
+      <div id="areaGateEsqueci" style="display:none">
+        <p style="font-size:13px;color:var(--text2);margin-bottom:12px">Digite o e-mail do seu cadastro e enviamos um link para você criar uma nova senha.</p>
+        <div class="fg"><label>E-mail</label><input class="fi" id="gEsqueciEmail" type="email" placeholder="seu@email.com" autocomplete="email"></div>
+        <button class="btn" type="button" id="btnGateEsqueci" onclick="enviarEsqueciGate()">Enviar link de recuperação →</button>
+        <div id="gateEsqueciOk" style="display:none;font-size:13px;color:var(--green);background:rgba(34,197,94,.1);border:1px solid rgba(34,197,94,.25);border-radius:8px;padding:12px;margin-top:12px;line-height:1.5">✅ Se esse e-mail tiver cadastro, o link está a caminho. <strong>Confira também o spam/lixo eletrônico.</strong> Depois de criar a nova senha, você volta direto para este ingresso.</div>
+        <div style="text-align:center;margin-top:12px"><a href="#" onclick="voltarLoginGate();return false" style="font-size:13px;color:var(--text2);text-decoration:underline">← Voltar para o login</a></div>
       </div>
       <div id="areaGateCadastro" style="display:none">
         <div class="fg"><label>Nome completo</label><input class="fi" id="gCadNome" placeholder="Seu nome"></div>
@@ -509,6 +519,7 @@ function renderEvento(){
         <div class="metodo-tab" id="tabPixAsaas" onclick="selecionarMetodoAsaas('pix')">📱 PIX</div>
         <div class="metodo-tab" id="tabBoletoAsaas" onclick="selecionarMetodoAsaas('boleto')">🧾 Boleto</div>
       </div>
+      <div class="fg" id="parcelasAsaasBox" style="display:none"><label>Parcelas no cartão</label><select class="fi" id="parcelasAsaas" onchange="PARCELAS_ASAAS=parseInt(this.value)||1;atualizarTotal()"></select><div style="font-size:11px;color:var(--text3);margin-top:4px">Parcelamento tem juros repassados pela operadora. O valor total aparece no resumo antes de você pagar.</div></div>
       <p style="font-size:13px;color:var(--text2);margin-bottom:14px">Ao continuar, você será levado(a) pra uma página segura pra concluir o pagamento, e volta pra cá automaticamente assim que terminar.</p>
       <div class="err" id="errMsgAsaas" style="display:none"></div>
       <button class="btn" id="btnComprarAsaas" onclick="processarSubmitAsaas()">Continuar para pagamento →</button>
@@ -989,8 +1000,20 @@ function atualizarTotal(){
   const taxa=valorIngressos>0?Math.round(valorIngressos*(feePercent/100)*100)/100:0;
   const usarCredito=document.getElementById('usarCreditoCheck')?.checked;
   const creditoAplicado=(usarCredito && SALDO_CREDITO>0)?Math.min(SALDO_CREDITO,taxa):0;
-  const total=Math.round((valorIngressos+taxa-creditoAplicado)*100)/100;
+  const totalBase=Math.round((valorIngressos+taxa-creditoAplicado)*100)/100;
+  const ehAsaas=EVENTO?.provedorPagamento==='asaas';
+  if(ehAsaas) renderParcelasAsaas(totalBase); // precisa vir antes de calcular a taxa (a parcela escolhida pode mudar)
+  const tp=ehAsaas?calcTaxaPagamentoTela(totalBase,METODO_ATUAL_ASAAS,METODO_ATUAL_ASAAS==='cartao'?PARCELAS_ASAAS:1):{taxa:0,cat:null};
+  const total=Math.round((totalBase+tp.taxa)*100)/100;
   TOTAL_ATUAL=total;
+  const tpRow=document.getElementById('taxaPagRow');
+  if(tpRow){
+    if(tp.taxa>0){
+      tpRow.style.display='flex';
+      document.getElementById('taxaPagLabel').textContent=tp.cat==='cartaoParcelado'?'Juros do parcelamento ('+PARCELAS_ASAAS+'x)':'Taxa de pagamento ('+(METODO_ATUAL_ASAAS==='pix'?'PIX':METODO_ATUAL_ASAAS==='boleto'?'boleto':'cartão')+')';
+      document.getElementById('taxaPagVal').textContent='R$ '+tp.taxa.toFixed(2).replace('.',',');
+    } else tpRow.style.display='none';
+  }
   document.getElementById('subtotalVal').textContent='R$ '+subtotal.toFixed(2).replace('.',',');
   document.getElementById('totalVal').textContent='R$ '+total.toFixed(2).replace('.',',');
   const dRow=document.getElementById('descontoRow');
@@ -1027,8 +1050,8 @@ function atualizarTotal(){
   }
   const usaAsaas=EVENTO?.provedorPagamento==='asaas';
   document.getElementById('camposEnderecoAsaas').style.display=(usaAsaas&&(METODO_ATUAL_ASAAS==='cartao'||CEP_FORCADO_VISIVEL))?'block':'none';
-  document.getElementById('pagamentoCard').style.display=(temItem&&autenticado&&!usaAsaas)?'block':'none';
-  document.getElementById('pagamentoCardAsaas').style.display=(temItem&&autenticado&&usaAsaas)?'block':'none';
+  document.getElementById('pagamentoCard').style.display=(temItem&&autenticado&&!usaAsaas&&!PIX_EXIBIDO)?'block':'none';
+  document.getElementById('pagamentoCardAsaas').style.display=(temItem&&autenticado&&usaAsaas&&!PIX_EXIBIDO)?'block':'none';
   if(temItem&&autenticado){
     if(usaAsaas){ dispararInicioCheckout(EVENTO?.pixels,total); }
     else{
@@ -1151,6 +1174,7 @@ function selecionarAbaGate(aba){
   document.getElementById('tabGateCadastro').classList.toggle('active',aba==='cadastro');
   document.getElementById('areaGateLogin').style.display=aba==='login'?'block':'none';
   document.getElementById('areaGateCadastro').style.display=aba==='cadastro'?'block':'none';
+  const painelEsqueci=document.getElementById('areaGateEsqueci'); if(painelEsqueci) painelEsqueci.style.display='none';
   document.getElementById('errGateAuth').style.display='none';
 }
 async function autenticarEContinuar(token,usuario){
@@ -1266,7 +1290,38 @@ async function fazerLoginGate(){
   try{
     const d=await api('POST','/api/auth/login',{email,senha});
     await autenticarEContinuar(d.token,d.user);
-  }catch(e){ errEl.textContent=e.message; errEl.style.display='block'; }
+  }catch(e){
+    errEl.innerHTML=esc(e.message)+(/senha/i.test(e.message)?' <a href="#" onclick="abrirEsqueciGate();return false" style="color:var(--p2);font-weight:700;text-decoration:underline">Esqueceu a senha?</a>':'');
+    errEl.style.display='block';
+  }
+}
+// ── Recuperar senha dentro do checkout ──
+function abrirEsqueciGate(){
+  const e=document.getElementById('gLoginEmail').value.trim()||document.getElementById('gCadEmail').value.trim();
+  document.getElementById('gEsqueciEmail').value=e;
+  document.getElementById('errGateAuth').style.display='none';
+  document.getElementById('areaGateLogin').style.display='none';
+  document.getElementById('areaGateCadastro').style.display='none';
+  document.getElementById('gateEsqueciOk').style.display='none';
+  document.getElementById('areaGateEsqueci').style.display='block';
+}
+function voltarLoginGate(){
+  document.getElementById('areaGateEsqueci').style.display='none';
+  selecionarAbaGate('login');
+}
+async function enviarEsqueciGate(){
+  const email=document.getElementById('gEsqueciEmail').value.trim();
+  const errEl=document.getElementById('errGateAuth');
+  errEl.style.display='none';
+  if(!email){ errEl.textContent='Digite o e-mail do seu cadastro.'; errEl.style.display='block'; return; }
+  const btn=document.getElementById('btnGateEsqueci');
+  btn.disabled=true; btn.textContent='Enviando...';
+  try{
+    await api('POST','/api/auth/esqueci-senha',{email,retorno:location.pathname});
+    document.getElementById('gateEsqueciOk').style.display='block';
+    btn.textContent='Reenviar link';
+    setTimeout(()=>{ btn.disabled=false; },20000);
+  }catch(e){ errEl.textContent=e.message; errEl.style.display='block'; btn.disabled=false; btn.textContent='Enviar link de recuperação →'; }
 }
 async function fazerCadastroGate(){
   const nome=document.getElementById('gCadNome').value.trim();
@@ -1280,7 +1335,18 @@ async function fazerCadastroGate(){
     const codigoIndicacao=new URLSearchParams(location.search).get('cupom_indicacao')||'';
     const d=await api('POST','/api/auth/registro',{nome,email,senha,tipo:'cliente',codigoIndicacao});
     await autenticarEContinuar(d.token,d.user);
-  }catch(e){ mostrarErroComSugestao('errGateAuth',e,'gCadEmail'); }
+  }catch(e){
+    // E-mail já cadastrado: leva a pessoa pro login com o e-mail preenchido e a opção de recuperar a senha
+    if(e.dados&&e.dados.contaExistente){
+      selecionarAbaGate('login');
+      document.getElementById('gLoginEmail').value=email;
+      const errLogin=document.getElementById('errGateAuth');
+      errLogin.innerHTML='Este e-mail já tem cadastro. Digite sua senha ou <a href="#" onclick="abrirEsqueciGate();return false" style="color:var(--p2);font-weight:700;text-decoration:underline">recupere sua senha</a>.';
+      errLogin.style.display='block';
+      return;
+    }
+    mostrarErroComSugestao('errGateAuth',e,'gCadEmail');
+  }
 }
 
 function selecionarMetodo(metodo){
@@ -1296,6 +1362,35 @@ function selecionarMetodo(metodo){
 }
 
 let METODO_ATUAL_ASAAS='cartao';
+let PIX_EXIBIDO=false; // true depois que o QR do PIX aparece: impede os cards de pagamento de reaparecerem
+let PARCELAS_ASAAS=1;
+// Prévia da taxa de pagamento (o servidor recalcula o valor real na hora da cobrança). Mesma fórmula do servidor:
+// o Asaas desconta p% + fixo do valor cobrado, então cobramos (base + fixo) / (1 − p) para a Lota receber a base inteira.
+function calcTaxaPagamentoTela(base,metodo,parcelas){
+  const tp=EVENTO?.taxaPagamento;
+  if(!tp||!tp.ativo||!(base>0)) return {taxa:0,cat:null};
+  const cat=metodo==='pix'?'pix':metodo==='boleto'?'boleto':(parcelas>1?'cartaoParcelado':'cartaoAvista');
+  let r=tp[cat];
+  if(!r) return {taxa:0,cat};
+  if(cat==='pix'&&tp.pixMp&&base<tp.pixLimite) r=tp.pixMp; // PIX roteado pelo Mercado Pago (tarifa em %)
+  return {taxa:Math.round(((base+r.f)/(1-r.p/100)-base)*100)/100,cat};
+}
+function renderParcelasAsaas(base){
+  const box=document.getElementById('parcelasAsaasBox'), sel=document.getElementById('parcelasAsaas');
+  const tp=EVENTO?.taxaPagamento;
+  const mostrar=!!(tp&&tp.ativo&&tp.cartaoParcelado&&METODO_ATUAL_ASAAS==='cartao'&&base>0);
+  if(box) box.style.display=mostrar?'block':'none';
+  if(!mostrar){ PARCELAS_ASAAS=1; return; }
+  const maxP=Math.max(1,Math.min(3,Math.floor(base/5)));
+  if(PARCELAS_ASAAS>maxP) PARCELAS_ASAAS=maxP;
+  let html='';
+  for(let n=1;n<=maxP;n++){
+    const t=calcTaxaPagamentoTela(base,'cartao',n).taxa, tot=base+t;
+    const brl=v=>'R$ '+v.toFixed(2).replace('.',',');
+    html+='<option value="'+n+'"'+(n===PARCELAS_ASAAS?' selected':'')+'>'+(n===1?'À vista — '+brl(tot):n+'x de '+brl(tot/n)+' (total '+brl(tot)+')')+'</option>';
+  }
+  sel.innerHTML=html;
+}
 let CEP_FORCADO_VISIVEL=false; // vira true quando o servidor pede o CEP — o campo não pode mais sumir ao trocar de aba/atualizar total
 function selecionarMetodoAsaas(metodo){
   METODO_ATUAL_ASAAS=metodo;
@@ -1306,6 +1401,7 @@ function selecionarMetodoAsaas(metodo){
   // parecer uma etapa extra obrigatória pra quem só quer pagar rápido.
   const campoCep=document.getElementById('camposEnderecoAsaas');
   if(campoCep) campoCep.style.display=(metodo==='cartao'||CEP_FORCADO_VISIVEL)?'block':'none';
+  atualizarTotal(); // a taxa de pagamento muda conforme o método (PIX, boleto, cartão)
 }
 
 let PROCESSANDO_PAGAMENTO_ASAAS=false;
@@ -1335,6 +1431,7 @@ async function processarSubmitAsaas(){
   btn.disabled=true; btn.textContent='Processando...';
 
   const bodyBase={slug,itens,comprador:{nome,email,telefone:tel},cpf,cep,metodo:METODO_ATUAL_ASAAS};
+  if(METODO_ATUAL_ASAAS==='cartao') bodyBase.installments=PARCELAS_ASAAS;
   if(cupomAplicado) bodyBase.cupom=cupomAplicado.codigo;
   if(refParam) bodyBase.ref=refParam;
   if(document.getElementById('usarCreditoCheck')?.checked) bodyBase.usarCredito=true;
@@ -1348,6 +1445,7 @@ async function processarSubmitAsaas(){
     }
     const d=await api('POST','/api/public/checkout',bodyBase);
     if(d.invoiceUrl){ location.href=d.invoiceUrl; }
+    else if(d.metodo==='pix'&&d.qrCode){ exibirPix(d); } // PIX gerado aqui mesmo (QR na própria página)
     else{ errEl.textContent='Não foi possível gerar o link de pagamento.'; errEl.style.display='block'; }
   }catch(e){
     errEl.textContent=e.message; errEl.style.display='block';
@@ -1542,8 +1640,10 @@ async function processarSubmitPix(){
 let pixPedidoId=null, pixPollTimer=null;
 function exibirPix(d){
   pixPedidoId=d.pedidoId;
+  PIX_EXIBIDO=true;
   document.getElementById('dadosCard').style.display='none';
   document.getElementById('pagamentoCard').style.display='none';
+  const cAsaas=document.getElementById('pagamentoCardAsaas'); if(cAsaas) cAsaas.style.display='none';
   document.getElementById('pixResultCard').style.display='block';
   document.getElementById('pixQrImg').src='data:image/png;base64,'+d.qrCodeBase64;
   document.getElementById('pixCopiaCola').value=d.qrCode||'';
