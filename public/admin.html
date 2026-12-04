@@ -1159,7 +1159,7 @@ function renderGraficosFinanceiro(dozeMeses,trintaDias){
   });
 }
 // ── FINANCEIRO — abas: DRE anual · Visão geral · Despesas · Premissas ──
-const ADMIN_BUILD='dre-v2.2'; // precisa bater com BUILD_ID do server.js
+const ADMIN_BUILD='dre-v2.4'; // precisa bater com BUILD_ID do server.js
 let FIN_ANO=null, FIN_ABA='dre', FIN_DRE=null;
 const brl=n=>(Number(n)||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
 const brlNeg=n=>{n=Number(n)||0; return n<0?'<span style="color:var(--red)">('+brl(Math.abs(n))+')</span>':brl(n);};
@@ -1211,7 +1211,7 @@ async function carregarDRE(ano){
       </div>
       <div class="met-g">
         ${card('Média Mensal (receita líquida)',ind.mediaMensalReceitaLiquida===null?'—':brl(ind.mediaMensalReceitaLiquida),ind.projecaoAnualReceitaLiquida!==null?'Projeção do ano: '+brl(ind.projecaoAnualReceitaLiquida):(d.ano<new Date().getFullYear()?'Ano encerrado':'Ano em andamento'))}
-        ${card('Taxas do Asaas',brl(t.gateway),pctFmt(ind.gatewayPercentDaReceita)+' da receita da Lota · '+pctFmt(ind.gatewayPercentDoVolume)+' do volume<br>'+(ind.pedidosSemTaxaReal===0&&t.pedidos>0?'✅ todas reais (extrato Asaas)':ind.pedidosComTaxaReal+' reais · '+ind.pedidosSemTaxaReal+' estimadas'))}
+        ${card('Taxas de gateway',brl(t.gateway),pctFmt(ind.gatewayPercentDaReceita)+' da receita da Lota · '+pctFmt(ind.gatewayPercentDoVolume)+' do volume<br>'+(ind.pedidosSemTaxaReal===0&&t.pedidos>0?'✅ todas reais (valor líquido dos gateways)':ind.pedidosComTaxaReal+' reais · '+ind.pedidosSemTaxaReal+' estimadas'))}
         ${card('Ticket Médio / Receita por Pedido',ind.ticketMedioPedido===null?'—':brl(ind.ticketMedioPedido),'Plataforma fica com '+(ind.receitaPorPedido===null?'—':brl(ind.receitaPorPedido))+' por pedido')}
         ${card('Ponto de Equilíbrio Mensal',ind.pontoEquilibrioMensal===null?'—':brl(ind.pontoEquilibrioMensal),ind.pontoEquilibrioMensal===null?'Lance despesas para calcular':'Receita da Lota/mês p/ pagar '+brl(ind.despesaMensalMedia)+' de despesas ≈ '+ind.pontoEquilibrioPedidos+' pedidos/mês (média atual: '+Math.round(t.pedidos/Math.max(1,Math.min(12,d.ano<new Date().getFullYear()?12:new Date().getMonth()+1)))+')')}
       </div>
@@ -1229,7 +1229,7 @@ async function carregarDRE(ano){
         </tbody></table></div>
         <details style="margin-top:12px;font-size:12px;color:var(--text2);line-height:1.6"><summary style="cursor:pointer;font-weight:700;color:var(--text)">Como ler estes números</summary>
           <p style="margin-top:8px"><strong>Volume transacionado</strong> é a soma do valor dos ingressos vendidos (líquido de reembolsos). A comissão de ${d.feePercent}% é calculada em cima dele e não é somada a ele. A receita líquida fica um pouco abaixo de ${d.feePercent}% do volume porque dela saem os créditos de indicação usados e as comissões devolvidas em reembolsos.</p>
-          <p><strong>Taxas do Asaas:</strong> o Asaas cobra sobre o <em>valor total</em> da cobrança (ingresso + taxa), mas quem paga é a Lota — e a sua receita é só a taxa. Por isso o custo parece alto: PIX e boleto custam um valor fixo por pagamento (padrão R$ 2,15), que pesa muito em ingresso barato. O valor real vem do próprio Asaas (valor cobrado − valor líquido); onde ainda não veio, o DRE usa a estimativa das Premissas.</p>
+          <p><strong>Taxas de gateway (Asaas e Mercado Pago):</strong> o Asaas cobra sobre o <em>valor total</em> da cobrança (ingresso + taxa), mas quem paga é a Lota — e a sua receita é só a taxa. Por isso o custo parece alto: PIX e boleto custam um valor fixo por pagamento (padrão R$ 2,15), que pesa muito em ingresso barato. O valor real vem do próprio Asaas (valor cobrado − valor líquido); onde ainda não veio, o DRE usa a estimativa das Premissas.</p>
           <p><strong>Ponto de equilíbrio:</strong> é quanto a Lota precisa de receita por mês para cobrir as despesas fixas. Cada R$ 1 de receita deixa só a margem de contribuição (receita − taxa do Asaas − imposto); a despesa mensal média dividida por essa margem dá o ponto de equilíbrio. Acima dele o mês dá lucro; abaixo, prejuízo.</p>
         </details>
       </div>
@@ -1244,7 +1244,9 @@ async function carregarDRE(ano){
           ${linha('(−) Créditos de indicação aplicados','creditos',{neg:true,rec:true})}
           ${linha('(−) Reembolsos (taxa devolvida)','reembolsos',{neg:true,rec:true})}
           ${linha('(=) RECEITA LÍQUIDA','receitaLiquida',{forte:true})}
-          ${linha('(−) Taxas de gateway (estimadas)','gateway',{neg:true,rec:true})}
+          ${linha('(−) Taxas de gateway','gateway',{neg:true,rec:true})}
+          ${t.gatewayMp>0?linha('&nbsp;&nbsp;&nbsp;↳ Asaas','gatewayAsaas',{neg:true,rec:true})+linha('&nbsp;&nbsp;&nbsp;↳ Mercado Pago','gatewayMp',{neg:true,rec:true}):''}
+          ${linha('(+) Taxa de pagamento repassada aos compradores','tarifasRepassadas',{rec:true})}
           ${linha('(−) Impostos sobre receita (estimados)','impostoReceita',{neg:true,rec:true})}
           ${linha('(=) MARGEM DE CONTRIBUIÇÃO','margemContribuicao',{forte:true})}
           ${linha('(−) Despesas operacionais','despesas',{neg:true})}
@@ -1272,7 +1274,8 @@ async function carregarDRE(ano){
       </div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px">
         <div class="card"><div class="ct">Top Produtores (receita líquida)</div><div class="tw">${d.porProdutor.length?'<table class="tbl"><thead><tr><th>Produtor</th><th>Eventos</th><th>Volume (ingressos)</th><th>Receita líquida</th></tr></thead><tbody>'+d.porProdutor.map(p=>'<tr><td>'+esc(p.produtorNome)+'</td><td>'+p.eventos+'</td><td>'+brl(p.volume)+'</td><td style="color:var(--p2);font-weight:700">'+brl(p.receitaLiquida)+'</td></tr>').join('')+'</tbody></table>':'<p style="font-size:12px;color:var(--text3)">Sem dados.</p>'}</div></div>
-        <div class="card"><div class="ct">Por Forma de Pagamento</div><div class="tw">${d.porMetodo.length?'<table class="tbl"><thead><tr><th>Método</th><th>Pedidos</th><th>Total cobrado</th><th>Tarifa Asaas</th></tr></thead><tbody>'+d.porMetodo.map(m=>'<tr><td>'+(metodoNome[m.metodo]||esc(m.metodo))+'</td><td>'+m.pedidos+'</td><td>'+brl(m.volume)+'</td><td>'+brl(m.gateway)+'</td></tr>').join('')+'</tbody></table><p style="font-size:11px;color:var(--text3);margin-top:8px">Pedidos feitos antes desta atualização não registram o método; usam a taxa "outros".</p>':'<p style="font-size:12px;color:var(--text3)">Sem dados.</p>'}</div></div>
+        <div class="card"><div class="ct">Por Provedor de Pagamento</div><div class="tw">${(d.porProvedor||[]).length?'<table class="tbl"><thead><tr><th>Provedor</th><th>Pedidos</th><th>Total cobrado</th><th>Tarifa</th><th>% da comissão</th><th>Tarifas reais</th></tr></thead><tbody>'+d.porProvedor.map(v=>'<tr><td>'+(v.provedor==='mercadopago'?'Mercado Pago':'Asaas')+'</td><td>'+v.pedidos+'</td><td>'+brl(v.volume)+'</td><td>'+brl(v.gateway)+'</td><td>'+pctFmt(v.gatewayPercentDaComissao)+'</td><td>'+v.reais+' de '+v.pedidos+'</td></tr>').join('')+'</tbody></table>':'<p style="font-size:12px;color:var(--text3)">Sem dados.</p>'}</div></div>
+        <div class="card"><div class="ct">Por Forma de Pagamento</div><div class="tw">${d.porMetodo.length?'<table class="tbl"><thead><tr><th>Método</th><th>Provedor</th><th>Pedidos</th><th>Total cobrado</th><th>Tarifa</th></tr></thead><tbody>'+d.porMetodo.map(m=>'<tr><td>'+(metodoNome[m.metodo]||esc(m.metodo))+'</td><td>'+(m.provedor==='mercadopago'?'Mercado Pago':'Asaas')+'</td><td>'+m.pedidos+'</td><td>'+brl(m.volume)+'</td><td>'+brl(m.gateway)+'</td></tr>').join('')+'</tbody></table><p style="font-size:11px;color:var(--text3);margin-top:8px">Pedidos feitos antes desta atualização não registram o método; usam a taxa "outros".</p>':'<p style="font-size:12px;color:var(--text3)">Sem dados.</p>'}</div></div>
       </div>`;
     renderGraficoDRE(d.meses);
   }catch(e){ el.innerHTML='<div class="empty"><p>'+esc(e.message)+'</p></div>'; }
@@ -1335,7 +1338,7 @@ async function carregarPremissasFin(){
     const campo=(id,label,v,dica)=>'<div class="fg"><label>'+label+'</label><input class="fi" id="pm_'+id+'" inputmode="decimal" value="'+String(v).replace('.',',')+'" style="width:100%">'+(dica?'<div style="font-size:10px;color:var(--text3);margin-top:3px">'+dica+'</div>':'')+'</div>';
     el.innerHTML=`<div class="card">
       <div class="ct">Premissas do DRE</div>
-      <p style="font-size:12px;color:var(--text3);margin-bottom:14px;line-height:1.5">As taxas do Asaas vêm <strong>reais</strong> do próprio Asaas (valor cobrado − valor líquido) para os pedidos já sincronizados; estes campos valem só como <strong>estimativa</strong> para os que ainda não vieram. Os padrões são a tabela pública do Asaas (PIX e boleto R$ 2,15 por pagamento; cartão 3,49% + R$ 0,49 — assume parcelado em 2 a 3x; à vista é 2,99%) — confira o seu contrato em Asaas › Menu do usuário › Taxas (nos 3 primeiros meses existe taxa promocional). O imposto sobre a receita continua sendo estimativa: confirme com o seu contador.</p><div style="margin-bottom:14px"><button class="btn bo btn-sm" id="btnSyncAsaas" onclick="sincronizarTaxasAsaas()">🔄 Buscar tarifas reais dos pedidos antigos no Asaas</button> <span id="syncAsaasMsg" style="font-size:12px;color:var(--text3)"></span></div><p style="display:none"></p>
+      <p style="font-size:12px;color:var(--text3);margin-bottom:14px;line-height:1.5">As taxas do Asaas vêm <strong>reais</strong> do próprio Asaas (valor cobrado − valor líquido) para os pedidos já sincronizados; estes campos valem só como <strong>estimativa</strong> para os que ainda não vieram. Os padrões são a tabela pública do Asaas (PIX e boleto R$ 2,15 por pagamento; cartão 3,49% + R$ 0,49 — assume parcelado em 2 a 3x; à vista é 2,99%) — confira o seu contrato em Asaas › Menu do usuário › Taxas (nos 3 primeiros meses existe taxa promocional). O imposto sobre a receita continua sendo estimativa: confirme com o seu contador.</p><div style="margin-bottom:14px"><button class="btn bo btn-sm" id="btnSyncAsaas" onclick="sincronizarTaxasAsaas()">🔄 Buscar tarifas reais dos pedidos antigos (Asaas e Mercado Pago)</button> <span id="syncAsaasMsg" style="font-size:12px;color:var(--text3)"></span></div><p style="display:none"></p>
       <div style="font-size:12px;font-weight:700;margin-bottom:8px">Impostos</div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
         ${campo('impostoReceitaPercent','Imposto sobre a receita (%)',p.impostoReceitaPercent,'Simples/ISS etc. sobre a receita líquida')}
@@ -1344,31 +1347,86 @@ async function carregarPremissasFin(){
       <div style="font-size:12px;font-weight:700;margin:10px 0 8px">Estimativa das taxas do Asaas (sobre o valor total pago pelo comprador)</div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
         ${campo('gatewayPixPercent','PIX — % do valor',p.gatewayPixPercent)}${campo('gatewayPixFixo','PIX — fixo por cobrança (R$)',p.gatewayPixFixo)}
-        ${campo('gatewayCartaoPercent','Cartão — % do valor',p.gatewayCartaoPercent,'Asaas: 2,99% à vista · 3,49% em 2–6x')}${campo('gatewayCartaoFixo','Cartão — fixo por cobrança (R$)',p.gatewayCartaoFixo)}
+        ${campo('gatewayCartaoAvistaPercent','Cartão à vista — % do valor',p.gatewayCartaoAvistaPercent===undefined?2.99:p.gatewayCartaoAvistaPercent,'Asaas: 2,99%')}${campo('gatewayCartaoPercent','Cartão parcelado — % do valor',p.gatewayCartaoPercent,'Asaas: 3,49% em 2–6x')}${campo('gatewayCartaoFixo','Cartão — fixo por cobrança (R$)',p.gatewayCartaoFixo)}
         ${campo('gatewayBoletoPercent','Boleto — % do valor',p.gatewayBoletoPercent)}${campo('gatewayBoletoFixo','Boleto — fixo por cobrança (R$)',p.gatewayBoletoFixo)}
         ${campo('gatewayOutroPercent','Outros/antigos — % do valor',p.gatewayOutroPercent,'Pedidos sem método e sem dado do Asaas')}${campo('gatewayOutroFixo','Outros/antigos — fixo (R$)',p.gatewayOutroFixo)}
       </div>
+      <div style="font-size:12px;font-weight:700;margin:14px 0 8px">Estimativa das taxas do Mercado Pago (pedidos que passaram por ele)</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
+        ${campo('gatewayPixMpPercent','PIX — % do valor',p.gatewayPixMpPercent===undefined?0.99:p.gatewayPixMpPercent,'Mercado Pago: 0,99%')}${campo('gatewayPixMpFixo','PIX — fixo por cobrança (R$)',p.gatewayPixMpFixo||0)}
+        ${campo('gatewayCartaoMpPercent','Cartão — % do valor',p.gatewayCartaoMpPercent===undefined?4.98:p.gatewayCartaoMpPercent,'4,98% na hora · 4,49% em 14 dias')}
+      </div>
       <button class="btn bp" style="margin-top:6px" onclick="salvarPremissasFin()">Salvar premissas</button>
-    </div>`;
+    </div>
+    <div class="card" id="roteamentoPixCard"><div class="ct">Roteamento do PIX (Asaas × Mercado Pago)</div><div id="roteamentoPixCorpo">Carregando...</div></div>
+    <div class="card" id="taxaPagCard"><div class="ct">Taxa de pagamento no checkout (repasse de juros ao comprador)</div><div id="taxaPagCorpo">Carregando...</div></div>`;
+    carregarRoteamentoPixAdmin();
+    carregarTaxaPagamentoAdmin();
   }catch(e){ el.innerHTML='<div class="empty"><p>'+esc(e.message)+'</p></div>'; }
+}
+async function carregarRoteamentoPixAdmin(){
+  const el=document.getElementById('roteamentoPixCorpo'); if(!el) return;
+  try{
+    const d=await api('GET','/api/admin/roteamento-pix'), c=d.config||{};
+    const r2s=v=>'R$ '+Number(v).toFixed(2).replace('.',',');
+    const ok=(b,t)=>'<span style="color:'+(b?'var(--green)':'var(--red)')+'">'+(b?'✅ ':'❌ ')+t+'</span>';
+    const sug=d.limiteSugerido;
+    el.innerHTML='<p style="font-size:12px;color:var(--text3);line-height:1.5;margin-bottom:12px">O Asaas cobra um <strong>valor fixo</strong> por PIX; o Mercado Pago cobra <strong>um percentual</strong>. Em pedidos pequenos o percentual sai bem mais barato. Com o roteamento ligado, o PIX de pedidos <strong>abaixo do limite</strong> é gerado pelo Mercado Pago (QR Code na própria página); acima do limite, e para cartão e boleto, tudo segue no Asaas. Se o Mercado Pago falhar na hora, o pedido cai automaticamente no Asaas. A Lota paga a tarifa em ambos os casos (sai da comissão), exceto se a taxa de pagamento ao comprador estiver ligada.</p>'
+      +'<div style="font-size:12px;margin-bottom:10px;display:flex;gap:16px;flex-wrap:wrap">'+ok(d.provedorAtivo==='asaas','Provedor principal: '+(d.provedorAtivo==='asaas'?'Asaas':'Mercado Pago (o roteamento exige o Asaas como principal)'))+ok(d.mercadopagoConfigurado,'Mercado Pago configurado')+ok(d.webhookSecretConfigurado,'Assinatura do webhook (MP_WEBHOOK_SECRET)')+'</div>'
+      +'<label style="display:flex;gap:10px;align-items:center;padding:8px 0;cursor:pointer;font-weight:700"><input type="checkbox" id="rp_ativo" '+(c.ativo?'checked':'')+'> Rotear PIX pelo Mercado Pago abaixo do limite</label>'
+      +'<div class="fg" style="max-width:320px"><label>Limite — total cobrado do comprador (R$)</label><input class="fi" id="rp_limite" inputmode="decimal" value="'+String(c.limiteTotal||'').replace('.',',')+'">'
+      +'<div style="font-size:10px;color:var(--text3);margin-top:3px">'+(sug?'Ponto em que as tarifas se igualam: <strong>'+r2s(sug)+'</strong> <a href="#" onclick="document.getElementById(\'rp_limite\').value=\''+sug+'\';return false" style="color:var(--p2)">usar este valor</a>. Pedidos com total abaixo do limite vão pelo Mercado Pago.':'Pedidos com total abaixo deste valor vão pelo Mercado Pago.')+'</div></div>'
+      +'<div class="tw"><table class="tbl"><thead><tr><th>Ingresso</th><th>Total cobrado</th><th>Sua comissão</th><th>PIX Asaas</th><th>PIX Mercado Pago</th><th>PIX vai por</th></tr></thead><tbody>'
+      +d.exemplos.map(x=>'<tr><td>'+r2s(x.ingresso)+'</td><td>'+r2s(x.total)+'</td><td>'+r2s(x.comissao)+'</td><td>'+r2s(x.asaas)+' <span style="color:var(--text3)">('+Math.round(x.asaasPercentDaComissao)+'%)</span></td><td>'+r2s(x.mp)+' <span style="color:var(--text3)">('+Math.round(x.mpPercentDaComissao)+'%)</span></td><td>'+(c.ativo?(x.usaMp?'Mercado Pago':'Asaas'):'<span style="color:var(--text3)">Asaas (desligado)</span>')+'</td></tr>').join('')
+      +'</tbody></table></div>'
+      +'<p style="font-size:11px;color:var(--text3);margin:8px 0 0;line-height:1.5">Entre parênteses: quanto da sua comissão a tarifa consome. A prévia usa as premissas deste painel (PIX Asaas e PIX Mercado Pago). O valor real de cada pedido é gravado quando o pagamento é confirmado.</p>'
+      +'<button class="btn bp" style="margin-top:12px" onclick="salvarRoteamentoPixAdmin()">Salvar roteamento</button>'
+      +'<p style="font-size:11px;color:var(--text3);margin-top:10px;line-height:1.5">Antes de ligar: faça um PIX de teste de baixo valor, confira que o ingresso chega depois do pagamento e que o webhook do Mercado Pago aponta para <code>/api/mp/webhook</code>. Pergunte ao Mercado Pago se ele aceita a atividade de ingressos e se retém saldo.</p>';
+  }catch(e){ el.innerHTML='<span style="color:var(--red)">'+esc(e.message)+'</span>'; }
+}
+async function salvarRoteamentoPixAdmin(){
+  const b={ativo:document.getElementById('rp_ativo').checked, limiteTotal:document.getElementById('rp_limite').value};
+  try{ await api('PUT','/api/admin/roteamento-pix',b); toast(b.ativo?'Roteamento do PIX LIGADO.':'Roteamento do PIX desligado.','ok'); carregarRoteamentoPixAdmin(); }
+  catch(e){ toast(e.message,'err'); }
+}
+async function carregarTaxaPagamentoAdmin(){
+  const el=document.getElementById('taxaPagCorpo'); if(!el) return;
+  try{
+    const d=await api('GET','/api/admin/taxa-pagamento'), c=d.config, pv=d.previa;
+    const linha=(id,rot,desc,prev)=>'<label style="display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--border);cursor:pointer"><input type="checkbox" id="tp_'+id+'" '+(c[id]?'checked':'')+' style="margin-top:3px"><span><strong>'+rot+'</strong><br><span style="font-size:11px;color:var(--text3)">'+desc+' · taxa sobre um pedido de R$ 110: <strong>R$ '+prev.taxaSobre110.toFixed(2).replace('.',',')+'</strong></span></span></label>';
+    el.innerHTML='<p style="font-size:12px;color:var(--text3);line-height:1.5;margin-bottom:12px">O Asaas não repassa a tarifa ao comprador sozinho, então a Lota soma uma linha própria no resumo do pedido, <strong>antes</strong> do pagamento. O valor é calculado para que, depois que o Asaas descontar a tarifa dele, sobre exatamente o valor do ingresso + a sua comissão. As alíquotas usadas são as da tabela acima (Estimativa das taxas do Asaas). <strong>O produtor continua recebendo 100% do ingresso.</strong></p>'
+      +(d.provedor!=='asaas'?'<div style="color:var(--red);font-size:12px;margin-bottom:10px">⚠️ O provedor de pagamento ativo não é o Asaas — a taxa só vale para o Asaas.</div>':'')
+      +'<label style="display:flex;gap:10px;align-items:center;padding:8px 0;cursor:pointer;font-weight:700"><input type="checkbox" id="tp_ativo" '+(c.ativo?'checked':'')+'> Cobrar taxa de pagamento dos compradores (liga/desliga geral)</label>'
+      +linha('cartaoParcelado','Juros do parcelamento (cartão 2x e 3x)','Aparece como "Juros do parcelamento"; o comprador escolhe 1x, 2x ou 3x antes de ir ao Asaas',pv.cartaoParcelado)
+      +linha('cartaoAvista','Cartão à vista','Aparece como "Taxa de pagamento (cartão)"',pv.cartaoAvista)
+      +linha('pix','PIX','Valor fixo por pagamento no Asaas',pv.pix)
+      +linha('boleto','Boleto','Valor fixo por pagamento no Asaas',pv.boleto)
+      +'<button class="btn bp" style="margin-top:12px" onclick="salvarTaxaPagamentoAdmin()">Salvar</button>'
+      +'<p style="font-size:11px;color:var(--text3);margin-top:10px;line-height:1.5">Antes de ligar, faça uma compra de teste e confira no Asaas que o valor líquido bate. Se mudar as taxas acima, o valor cobrado dos compradores muda junto. Ao ligar o parcelamento, o checkout do Asaas passa a oferecer só o nº de parcelas escolhido na página.</p>';
+  }catch(e){ el.innerHTML='<span style="color:var(--red)">'+esc(e.message)+'</span>'; }
+}
+async function salvarTaxaPagamentoAdmin(){
+  const b={}; ['ativo','cartaoParcelado','cartaoAvista','pix','boleto'].forEach(k=>b[k]=document.getElementById('tp_'+k).checked);
+  try{ await api('PUT','/api/admin/taxa-pagamento',b); toast(b.ativo?'Taxa de pagamento LIGADA.':'Taxa de pagamento desligada.','ok'); }
+  catch(e){ toast(e.message,'err'); }
 }
 async function sincronizarTaxasAsaas(){
   const btn=document.getElementById('btnSyncAsaas'), msg=document.getElementById('syncAsaasMsg');
   btn.disabled=true; let ok=0, sem=0, falha=0;
   try{
     for(let i=0;i<30;i++){
-      msg.textContent='Buscando no Asaas… '+ok+' atualizados';
+      msg.textContent='Buscando nos gateways… '+ok+' atualizados';
       const r=await api('POST','/api/admin/dre/sincronizar-taxas-asaas',{});
       ok+=r.atualizados; sem+=r.semDados; falha+=r.falhas;
       if(!r.restantes || (r.atualizados===0 && r.semDados===0)) break;
     }
-    msg.textContent='Pronto: '+ok+' pedidos com tarifa real'+(sem?', '+sem+' sem dado no Asaas':'')+(falha?', '+falha+' falhas (tente de novo)':'')+'.';
+    msg.textContent='Pronto: '+ok+' pedidos com tarifa real'+(sem?', '+sem+' sem dado no gateway':'')+(falha?', '+falha+' falhas (tente de novo)':'')+'.';
     toast('Tarifas sincronizadas.','ok');
   }catch(e){ msg.textContent=''; toast(e.message,'err'); }
   btn.disabled=false;
 }
 async function salvarPremissasFin(){
-  const ids=['impostoReceitaPercent','impostoLucroPercent','gatewayPixPercent','gatewayPixFixo','gatewayCartaoPercent','gatewayCartaoFixo','gatewayBoletoPercent','gatewayBoletoFixo','gatewayOutroPercent','gatewayOutroFixo'];
+  const ids=['impostoReceitaPercent','impostoLucroPercent','gatewayCartaoAvistaPercent','gatewayPixPercent','gatewayPixFixo','gatewayCartaoPercent','gatewayCartaoFixo','gatewayBoletoPercent','gatewayBoletoFixo','gatewayOutroPercent','gatewayOutroFixo','gatewayPixMpPercent','gatewayPixMpFixo','gatewayCartaoMpPercent'];
   const b={}; ids.forEach(i=>b[i]=document.getElementById('pm_'+i).value);
   try{ await api('PUT','/api/admin/dre/config',b); toast('Premissas salvas! O DRE foi recalculado.','ok'); }
   catch(e){ toast(e.message,'err'); }
@@ -1380,7 +1438,7 @@ async function carregarVisaoGeralFin(){
     const d=await api('GET','/api/admin/financeiro');
     el.innerHTML=`
       <div class="met-g">
-        <div class="met-c"><div class="met-l">Volume Total Transacionado (valor dos ingressos)</div><div class="met-v" style="color:var(--green)">R$ ${d.totalReceita.toFixed(2)}</div><div style="font-size:11px;color:var(--text3);margin-top:4px">Comissão = ${d.totalReceita?(d.totalComissao/d.totalReceita*100).toFixed(1):0}% do volume · o comprador pagou R$ ${d.totalCobrado.toFixed(2)} no total (ingressos + comissão − crédito)</div></div>
+        <div class="met-c"><div class="met-l">Volume Total Transacionado (valor dos ingressos)</div><div class="met-v" style="color:var(--green)">R$ ${d.totalReceita.toFixed(2)}</div><div style="font-size:11px;color:var(--text3);margin-top:4px">Comissão = ${d.totalReceita?(d.totalComissao/d.totalReceita*100).toFixed(1):0}% do volume · o comprador pagou R$ ${d.totalCobrado.toFixed(2)} no total (ingressos + comissão + taxa de pagamento − crédito)</div></div>
         <div class="met-c"><div class="met-l">Comissão Recebida (sua receita)</div><div class="met-v" style="color:var(--p2)">R$ ${d.totalComissao.toFixed(2)}</div></div>
         <div class="met-c"><div class="met-l">Pedidos Pagos</div><div class="met-v">${d.totalPedidos}</div></div>
       </div>
