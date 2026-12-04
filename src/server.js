@@ -32,7 +32,7 @@ const PUBLIC_BASE_URL = process.env.PUBLIC_BASE_URL || (process.env.RAILWAY_PUBL
 // gere uma com: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 // Isso protege o CPF salvo nos arquivos de dados mesmo que alguém tenha acesso direto ao Volume —
 // o resto do sistema continua funcionando normalmente com o valor decifrado em memória.
-const BUILD_ID = 'dre-v2.2'; // muda a cada atualização grande; o admin compara com o da tela pra avisar se faltou subir algum arquivo
+const BUILD_ID = 'dre-v2.4'; // muda a cada atualização grande; o admin compara com o da tela pra avisar se faltou subir algum arquivo
 const ENCRYPTION_KEY = process.env.ENCRYPTION_KEY || '';
 // ROTAÇÃO DE CHAVE: ao trocar ENCRYPTION_KEY, coloque a chave ANTIGA em ENCRYPTION_KEY_OLD. Os dados cifrados com a
 // chave antiga continuam legíveis (fallback) e são regravados com a chave NOVA logo no boot (ver "reencriptarDados").
@@ -339,12 +339,21 @@ if (!db.loginAttempts) db.loginAttempts = {};
 if (!db.ticketSlugs) db.ticketSlugs = {};
 if (db.marketplaceFeePercent === undefined) db.marketplaceFeePercent = 10;
 // Premissas do DRE (editáveis na tela Financeiro). Padrões = tabela pública do Asaas; o valor REAL de cada pedido é guardado pelo webhook (asaasPagamentos).
-const DRE_CONFIG_PADRAO = { versao: 2, impostoReceitaPercent: 6, gatewayPixPercent: 0, gatewayPixFixo: 2.15, gatewayCartaoPercent: 3.49, gatewayCartaoFixo: 0.49, gatewayBoletoPercent: 0, gatewayBoletoFixo: 2.15, gatewayOutroPercent: 0, gatewayOutroFixo: 2.15, impostoLucroPercent: 0 };
+const DRE_CONFIG_PADRAO = { versao: 2, gatewayCartaoAvistaPercent: 2.99, impostoReceitaPercent: 6, gatewayPixPercent: 0, gatewayPixFixo: 2.15, gatewayCartaoPercent: 3.49, gatewayCartaoFixo: 0.49, gatewayBoletoPercent: 0, gatewayBoletoFixo: 2.15, gatewayOutroPercent: 0, gatewayOutroFixo: 2.15, impostoLucroPercent: 0, gatewayPixMpPercent: 0.99, gatewayPixMpFixo: 0, gatewayCartaoMpPercent: 4.98 };
 // v1 usava taxas de PIX em % (modelo do Mercado Pago), que não vale pro Asaas. Se o admin nunca alterou os
 // valores da v1, trocamos pelos padrões do Asaas; se alterou, respeitamos e só marcamos como v2.
 const DRE_CONFIG_V1 = { impostoReceitaPercent: 6, gatewayPixPercent: 0.99, gatewayPixFixo: 0, gatewayCartaoPercent: 3.49, gatewayCartaoFixo: 0.49, gatewayBoletoPercent: 0, gatewayBoletoFixo: 1.99, gatewayOutroPercent: 2, gatewayOutroFixo: 0, impostoLucroPercent: 0 };
 if (!db.dreConfig) db.dreConfig = { ...DRE_CONFIG_PADRAO };
-else if (!db.dreConfig.versao) {
+if (db.dreConfig.gatewayCartaoAvistaPercent === undefined) db.dreConfig.gatewayCartaoAvistaPercent = 2.99; // cartão à vista no Asaas (parcelado usa gatewayCartaoPercent)
+// Tarifas do Mercado Pago (estimativa; o valor REAL de cada pedido vem do próprio pagamento: net_received_amount)
+if (db.dreConfig.gatewayPixMpPercent === undefined) db.dreConfig.gatewayPixMpPercent = 0.99;
+if (db.dreConfig.gatewayPixMpFixo === undefined) db.dreConfig.gatewayPixMpFixo = 0;
+if (db.dreConfig.gatewayCartaoMpPercent === undefined) db.dreConfig.gatewayCartaoMpPercent = 4.98;
+// Roteamento do PIX: com o Asaas como provedor principal, PIX de pedidos abaixo do limite (total cobrado, em R$) sai pelo Mercado Pago, que cobra % em vez de valor fixo.
+if (!db.roteamentoPix) db.roteamentoPix = { ativo: false, limiteTotal: 180 };
+// Taxa de pagamento repassada ao COMPRADOR no checkout do Asaas (o Asaas não repassa juros sozinho). Desligada por padrão.
+if (!db.taxaPagamentoConfig) db.taxaPagamentoConfig = { ativo: false, pix: false, boleto: false, cartaoAvista: false, cartaoParcelado: true };
+if (!db.dreConfig.versao) {
   const intacta = Object.keys(DRE_CONFIG_V1).every(k => db.dreConfig[k] === DRE_CONFIG_V1[k]);
   db.dreConfig = intacta ? { ...DRE_CONFIG_PADRAO } : { ...db.dreConfig, versao: 2 };
   saveDB(db);
@@ -3069,6 +3078,7 @@ app.get('/api/public/eventos/:slug', rateLimit(60000, 60), (req, res) => {
     videoYoutubeId: extrairYoutubeId(ev.videoUrl || ''),
     lotes: lotesPublicos, pixels: ev.pixels, testMode: isTestToken(MP_PLATFORM_TOKEN),
     feePercent: db.marketplaceFeePercent || 10,
+    taxaPagamento: taxaPagamentoPublica(),
     mpPublicKey: MP_PUBLIC_KEY,
     googleClientId: GOOGLE_CLIENT_ID || undefined,
     suporteWhatsapp: SUPORTE_WHATSAPP || undefined,
@@ -3297,7 +3307,13 @@ app.post('/api/public/checkout', rateLimit(60000, 20), async (req, res) => {
     if (!cpfLimpo || cpfLimpo.length !== 11) return soltarReserva(), res.status(400).json({ error: 'CPF do comprador é obrigatório e deve ter 11 dígitos.' });
 
     // Garante um número "limpo" com exatamente 2 casas decimais — evita rejeição da API por formatação
-    const valorCobranca = Number(total.toFixed(2));
+    // Parcelas escolhidas na tela (1 a 3; cada parcela precisa ter ao menos R$ 5) e taxa de pagamento repassada ao comprador
+    const parcelasEscolhidas = metodo === 'cartao' ? Math.min(3, Math.max(1, Math.min(Math.floor(total / 5) || 1, parseInt(installments) || 1))) : 1;
+    let provedorPedido = provedorDoPedido(metodo, total); // pode diferir do provedor global (roteamento do PIX)
+    let taxaPag = calcularTaxaPagamento(total, metodo, parcelasEscolhidas, provedorPedido);
+    let taxaPagamento = taxaPag.taxa;
+    let totalFinal = Math.round((total + taxaPagamento) * 100) / 100;
+    let valorCobranca = Number(totalFinal.toFixed(2));
     if (!(valorCobranca > 0)) return soltarReserva(), res.status(400).json({ error: 'Valor de cobrança inválido.' });
 
     const descricao = `${ev.nome} — ${itensDetalhados.map(it => it.loteNome).join(', ')}`.slice(0, 250);
@@ -3305,8 +3321,8 @@ app.post('/api/public/checkout', rateLimit(60000, 20), async (req, res) => {
     const pedidoBase = {
       id: pedidoId, eventoId: ev.id, status: 'pendente',
       comprador: { nome: sanitize(comprador.nome,100), email: comprador.email, telefone: sanitize(comprador.telefone||'',30), cpf: cpfLimpo },
-      compradorUserId, provedorPagamento: db.provedorPagamento, metodoEscolhido: ['pix','cartao','boleto'].includes(req.body.metodo) ? req.body.metodo : null,
-      itens: itensDetalhados, subtotal, desconto, valorIngressos, taxaAdministrativa, creditoAplicado, total, cupomUsado: cupomObj?.codigo || null, promoterRef: promoterObj?.id || null,
+      compradorUserId, provedorPagamento: provedorPedido, metodoEscolhido: ['pix','cartao','boleto'].includes(req.body.metodo) ? req.body.metodo : null,
+      itens: itensDetalhados, subtotal, desconto, valorIngressos, taxaAdministrativa, creditoAplicado, taxaPagamento, taxaPagamentoCategoria: taxaPag.categoria || null, parcelasEscolhidas, total: totalFinal, cupomUsado: cupomObj?.codigo || null, promoterRef: promoterObj?.id || null,
       mpPaymentId: null, tickets: [], createdAt: new Date().toISOString(),
       assinaturaBeneficioId: assinaturaAtivaDoProdutor?.id || null, cortesiaAssinaturaUsada, cortesiaAssinaturaDebitada: false,
       // Se o pagamento não for confirmado até esse horário, a reserva do ingresso/assento é liberada
@@ -3317,14 +3333,46 @@ app.post('/api/public/checkout', rateLimit(60000, 20), async (req, res) => {
       expiraEm: new Date(Date.now() + 90 * 60000).toISOString()
     };
 
+    // ── PIX ROTEADO: com o Asaas como principal, o PIX deste pedido sai pelo Mercado Pago (tarifa em % em vez de valor fixo) ──
+    // Se o Mercado Pago falhar por qualquer motivo, o pedido cai de volta no Asaas — o comprador nunca fica sem forma de pagar.
+    if (provedorPedido === 'mercadopago' && db.provedorPagamento === 'asaas') {
+      try {
+        const pixBodyR = {
+          transaction_amount: valorCobranca, description: descricao, payment_method_id: 'pix',
+          payer: { email: comprador.email, first_name: sanitize(comprador.nome, 50), identification: { type: 'CPF', number: cpfLimpo } },
+          external_reference: pedidoId, notification_url: `${baseUrl}/api/mp/webhook?ped=${pedidoId}`
+        };
+        const pixRespR = await fetch(`${MP_API}/v1/payments`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${MP_PLATFORM_TOKEN}`, 'X-Idempotency-Key': uuidv4() }, body: JSON.stringify(pixBodyR) });
+        const pixDataR = await pixRespR.json();
+        const tdR = (pixDataR.point_of_interaction && pixDataR.point_of_interaction.transaction_data) || {};
+        if (!pixRespR.ok || !pixDataR.id || !tdR.qr_code) throw new Error(`MP respondeu ${pixRespR.status}: ${(Array.isArray(pixDataR.cause) && pixDataR.cause[0]?.description) || pixDataR.message || 'sem QR Code'}`);
+        pedidoBase.mpPaymentId = String(pixDataR.id);
+        pedidoBase.roteadoPix = true;
+        PEDIDOS.push(pedidoBase); persistPedidosSync();
+        console.log(`[Checkout PIX roteado → Mercado Pago] Pedido ${pedidoId} — payment id: ${pixDataR.id}, valor: R$${valorCobranca}`);
+        return res.json({ ok: true, pedidoId, metodo: 'pix', provedor: 'mercadopago', qrCode: tdR.qr_code || '', qrCodeBase64: tdR.qr_code_base64 || '' });
+      } catch (e) {
+        console.error('[Roteamento PIX] Mercado Pago falhou — voltando para o Asaas:', e.message);
+        provedorPedido = 'asaas';
+        taxaPag = calcularTaxaPagamento(total, metodo, parcelasEscolhidas, 'asaas');
+        taxaPagamento = taxaPag.taxa;
+        totalFinal = Math.round((total + taxaPagamento) * 100) / 100;
+        valorCobranca = Number(totalFinal.toFixed(2));
+        Object.assign(pedidoBase, { provedorPagamento: 'asaas', taxaPagamento, taxaPagamentoCategoria: taxaPag.categoria || null, total: totalFinal, roteadoPix: false });
+      }
+    }
+
     // ── ASAAS — checkout hospedado (redireciona o comprador pra fatura do Asaas) ──
-    if (db.provedorPagamento === 'asaas') {
+    if (provedorPedido === 'asaas') {
       try {
         // Produto "Asaas Checkout" — diferente da cobrança básica que usávamos antes, esse permite
         // configurar quantas parcelas oferecer no cartão (o antigo não tinha essa opção, por isso
         // o parcelamento não aparecia). Também aceita os dados do cliente direto, sem precisar
         // cadastrar um "customer" separado antes.
-        const chargeTypes = metodo === 'cartao' ? ['DETACHED', 'INSTALLMENT'] : ['DETACHED'];
+        // Com a taxa de parcelamento ligada, oferecemos EXATAMENTE o que foi cobrado: à vista = só pagamento único;
+        // parcelado = só parcelamento até o nº de parcelas escolhido (assim ninguém parcela mais do que pagou pra parcelar).
+        const taxaParcelasAtiva = db.taxaPagamentoConfig?.ativo && db.taxaPagamentoConfig?.cartaoParcelado;
+        const chargeTypes = metodo !== 'cartao' ? ['DETACHED'] : taxaParcelasAtiva ? (parcelasEscolhidas > 1 ? ['INSTALLMENT'] : ['DETACHED']) : ['DETACHED', 'INSTALLMENT'];
         const billingTypesMap = { pix: ['PIX'], cartao: ['CREDIT_CARD'], boleto: ['BOLETO'] };
         const cepLimpo = (cep || '').replace(/[^\d]/g, '');
 
@@ -3375,7 +3423,7 @@ app.post('/api/public/checkout', rateLimit(60000, 20), async (req, res) => {
             ...(enderecoResolvido ? { postalCode: cepLimpo, addressNumber: numero || 'S/N', ...enderecoResolvido } : {})
           }
         };
-        if (chargeTypes.includes('INSTALLMENT')) checkoutBody.installment = { maxInstallmentCount: 3 };
+        if (chargeTypes.includes('INSTALLMENT')) checkoutBody.installment = { maxInstallmentCount: taxaParcelasAtiva ? parcelasEscolhidas : 3 };
 
         const criacao = await asaasFetch('/checkouts', { method: 'POST', body: JSON.stringify(checkoutBody) });
         if (!criacao.ok) {
@@ -3703,6 +3751,11 @@ async function enviarEmailIngressos(pedido, ev, baseUrl) {
 // ── WEBHOOK MERCADO PAGO ──
 async function processarPagamentoAprovado(pedido, paymentId, baseUrl) {
   if (pedido.status === 'pago') return;
+  // Pedido do Mercado Pago: guarda em segundo plano a tarifa REAL (valor cobrado − líquido recebido) para o DRE
+  if (provedorDoPedidoGravado(pedido) === 'mercadopago' && MP_PLATFORM_TOKEN && /^\d+$/.test(String(paymentId))) {
+    fetch(`${MP_API}/v1/payments/${paymentId}`, { headers: { 'Authorization': `Bearer ${MP_PLATFORM_TOKEN}` } })
+      .then(r => r.json()).then(pay => { if (registrarTaxaMP(pedido, pay)) persistPedidos(); }).catch(() => {});
+  }
   pedido.status = 'pago'; pedido.pagoEm = new Date().toISOString();
   // Debita a cortesia da assinatura só agora que o pagamento foi confirmado de verdade (nunca na
   // hora da reserva) — evita descontar cortesia de compras que acabam não sendo pagas.
@@ -4935,20 +4988,66 @@ const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
 const mesBR = iso => new Date(new Date(iso).getTime() - 3 * 3600 * 1000).toISOString().slice(0, 7); // fuso de Brasília
 const taxaDoPedido = p => p.taxaAdministrativa !== undefined ? (p.taxaAdministrativa || 0) : (p.marketplaceFee || 0);
 const valorProdutorPedido = p => p.valorIngressos !== undefined ? (p.valorIngressos || 0) : ((p.total || 0) - taxaDoPedido(p));
+// ── TAXA DE PAGAMENTO repassada ao comprador ──
+// O Asaas desconta a tarifa do valor cobrado (C × p% + fixo). Para a Lota receber o valor-base B inteiro:
+//   C = (B + fixo) / (1 − p)   →   taxa = C − B   (a conta já cobre a "tarifa sobre a própria taxa").
+// As alíquotas vêm das Premissas (tabela do Asaas). O servidor é quem decide o valor — a tela só exibe a prévia.
+function categoriaTaxaPagamento(metodo, parcelas) {
+  if (metodo === 'pix') return 'pix';
+  if (metodo === 'boleto') return 'boleto';
+  return parcelas > 1 ? 'cartaoParcelado' : 'cartaoAvista';
+}
+function aliquotaTaxaPagamento(categoria, cfg) {
+  if (categoria === 'pix') return { p: cfg.gatewayPixPercent || 0, f: cfg.gatewayPixFixo || 0 };
+  if (categoria === 'boleto') return { p: cfg.gatewayBoletoPercent || 0, f: cfg.gatewayBoletoFixo || 0 };
+  if (categoria === 'cartaoAvista') return { p: cfg.gatewayCartaoAvistaPercent || 0, f: cfg.gatewayCartaoFixo || 0 };
+  return { p: cfg.gatewayCartaoPercent || 0, f: cfg.gatewayCartaoFixo || 0 };
+}
+// Qual provedor processa ESTE pedido. Padrão = provedor global; com o roteamento ligado (e o Asaas como principal), PIX abaixo do limite vai pro Mercado Pago.
+function provedorDoPedido(metodo, total) {
+  const rt = db.roteamentoPix || {};
+  if (db.provedorPagamento === 'asaas' && rt.ativo && metodo === 'pix' && MP_PLATFORM_TOKEN && total > 0 && total < (Number(rt.limiteTotal) || 0)) return 'mercadopago';
+  return db.provedorPagamento;
+}
+function calcularTaxaPagamento(base, metodo, parcelas, provedor) {
+  const tc = db.taxaPagamentoConfig || {};
+  if (!tc.ativo || db.provedorPagamento !== 'asaas' || !(base > 0)) return { taxa: 0, categoria: null };
+  const categoria = categoriaTaxaPagamento(metodo, parcelas);
+  if (!tc[categoria]) return { taxa: 0, categoria };
+  const cfgT = db.dreConfig || {};
+  const viaMp = provedor === 'mercadopago' && categoria === 'pix';
+  const { p, f } = viaMp ? { p: cfgT.gatewayPixMpPercent || 0, f: cfgT.gatewayPixMpFixo || 0 } : aliquotaTaxaPagamento(categoria, cfgT);
+  if (p >= 99) return { taxa: 0, categoria };
+  const cobrado = (base + f) / (1 - p / 100);
+  return { taxa: Math.round((cobrado - base) * 100) / 100, categoria, percent: p, fixo: f };
+}
+// Parâmetros que a tela pública precisa para mostrar a prévia (a cobrança real é sempre recalculada no servidor)
+function taxaPagamentoPublica() {
+  const tc = db.taxaPagamentoConfig || {};
+  if (!tc.ativo || db.provedorPagamento !== 'asaas') return { ativo: false };
+  const cfg = db.dreConfig || {}, out = { ativo: true };
+  ['pix', 'boleto', 'cartaoAvista', 'cartaoParcelado'].forEach(c => { out[c] = tc[c] ? aliquotaTaxaPagamento(c, cfg) : null; });
+  const rt = db.roteamentoPix || {};
+  if (rt.ativo && MP_PLATFORM_TOKEN && tc.pix) { out.pixMp = { p: cfg.gatewayPixMpPercent || 0, f: cfg.gatewayPixMpFixo || 0 }; out.pixLimite = Number(rt.limiteTotal) || 0; }
+  return out;
+}
 // Taxa REAL do Asaas (valor cobrado − valor líquido, vindos do webhook/sincronização). Se só parte das parcelas
 // foi recebida, proporcionaliza pela taxa efetiva já observada. Sem dado real, devolve null → usa estimativa.
 function taxaGatewayReal(p) {
-  const pays = Object.values(p.asaasPagamentos || {});
+  const pays = [...Object.values(p.asaasPagamentos || {}), ...Object.values(p.mpPagamentos || {})];
   if (!pays.length || !(p.total > 0)) return null;
   const somaValor = pays.reduce((s, x) => s + (x.valor || 0), 0), taxa = pays.reduce((s, x) => s + ((x.valor || 0) - (x.liquido || 0)), 0);
   if (!(somaValor > 0) || taxa < 0 || taxa > somaValor * 0.2) return null; // tarifa > 20% do valor = dado implausível (ex.: cobrança estornada) → usa estimativa
   return somaValor < p.total - 0.05 ? taxa * (p.total / somaValor) : taxa;
 }
+// Provedor que de fato processou o pedido (pedidos antigos sem o campo contam como Asaas, como o DRE já fazia)
+const provedorDoPedidoGravado = p => (p.provedorPagamento && p.provedorPagamento !== 'asaas') ? 'mercadopago' : 'asaas';
 function custoGatewayPedido(p, cfg) {
   if (!(p.total > 0) || p.mpPaymentId === 'CORTESIA') return 0;
   const real = taxaGatewayReal(p);
   if (real !== null) return real;
-  const m = p.metodoEscolhido === 'pix' ? ['gatewayPixPercent', 'gatewayPixFixo'] : p.metodoEscolhido === 'cartao' ? ['gatewayCartaoPercent', 'gatewayCartaoFixo'] : p.metodoEscolhido === 'boleto' ? ['gatewayBoletoPercent', 'gatewayBoletoFixo'] : ['gatewayOutroPercent', 'gatewayOutroFixo'];
+  const viaMp = provedorDoPedidoGravado(p) === 'mercadopago';
+  const m = p.metodoEscolhido === 'pix' ? (viaMp ? ['gatewayPixMpPercent', 'gatewayPixMpFixo'] : ['gatewayPixPercent', 'gatewayPixFixo']) : p.metodoEscolhido === 'cartao' ? (viaMp ? ['gatewayCartaoMpPercent', ''] : [p.parcelasEscolhidas === 1 ? 'gatewayCartaoAvistaPercent' : 'gatewayCartaoPercent', 'gatewayCartaoFixo']) : p.metodoEscolhido === 'boleto' ? ['gatewayBoletoPercent', 'gatewayBoletoFixo'] : ['gatewayOutroPercent', 'gatewayOutroFixo'];
   return p.total * (cfg[m[0]] || 0) / 100 + (cfg[m[1]] || 0);
 }
 // Guarda no pedido o valor cobrado e o líquido de cada cobrança do Asaas (a diferença é a tarifa real).
@@ -4958,6 +5057,18 @@ function registrarTaxaAsaas(pedido, pay) {
   pedido.asaasPagamentos[pay.id] = { valor: pay.value, liquido: pay.netValue, tipo: pay.billingType || null, parcelas: pay.installmentCount || 1 };
   const mapa = { PIX: 'pix', CREDIT_CARD: 'cartao', BOLETO: 'boleto' };
   if (mapa[pay.billingType]) pedido.metodoEscolhido = mapa[pay.billingType]; // o real vence o que o comprador clicou
+  return true;
+}
+
+// Guarda no pedido o valor cobrado e o líquido recebido do Mercado Pago (a diferença é a tarifa real).
+function registrarTaxaMP(pedido, pay) {
+  if (!pay || !pay.id || !['approved', 'refunded', 'charged_back'].includes(pay.status)) return false;
+  const valor = Number(pay.transaction_amount), liquido = Number(pay.transaction_details && pay.transaction_details.net_received_amount);
+  if (!(valor > 0) || !(liquido > 0) || liquido > valor) return false;
+  pedido.mpPagamentos = pedido.mpPagamentos || {};
+  pedido.mpPagamentos[pay.id] = { valor, liquido, tipo: pay.payment_type_id || null, parcelas: pay.installments || 1 };
+  if (pay.payment_type_id === 'bank_transfer' || pay.payment_method_id === 'pix') pedido.metodoEscolhido = 'pix';
+  else if (pay.payment_type_id === 'credit_card' || pay.payment_type_id === 'debit_card') pedido.metodoEscolhido = 'cartao';
   return true;
 }
 
@@ -4974,9 +5085,9 @@ function despesasDoMes(chaveMes, hojeMes) {
 function calcularDRE(ano) {
   const cfg = { impostoReceitaPercent: 0, impostoLucroPercent: 0, ...db.dreConfig };
   const hojeMes = mesBR(new Date().toISOString());
-  const vazioMes = () => ({ pedidos: 0, ingressos: 0, volumeCobrado: 0, repasseProdutores: 0, taxaBruta: 0, creditos: 0, reembolsos: 0, qtdReembolsos: 0, gateway: 0, volumeReembolsado: 0, repasseReembolsado: 0, gatewayReal: 0 });
+  const vazioMes = () => ({ pedidos: 0, ingressos: 0, volumeCobrado: 0, repasseProdutores: 0, taxaBruta: 0, creditos: 0, reembolsos: 0, qtdReembolsos: 0, gateway: 0, volumeReembolsado: 0, repasseReembolsado: 0, gatewayReal: 0, tarifasRep: 0, tarifasRepReemb: 0, gwAsaas: 0, gwMp: 0 });
   const meses = Array.from({ length: 12 }, () => vazioMes());
-  const porEvento = {}, porProdutor = {}, porMetodo = {};
+  const porEvento = {}, porProdutor = {}, porMetodo = {}, porProvedor = {};
   const pagosOuReemb = PEDIDOS.filter(p => (p.status === 'pago' || p.status === 'reembolsado') && p.total > 0 && p.mpPaymentId !== 'CORTESIA');
   pagosOuReemb.forEach(p => {
     const dataPag = p.pagoEm || p.createdAt;
@@ -4984,18 +5095,20 @@ function calcularDRE(ano) {
       const m = meses[parseInt(mesBR(dataPag).slice(5, 7)) - 1];
       const taxa = taxaDoPedido(p), cred = p.creditoAplicado || 0, gw = custoGatewayPedido(p, cfg);
       m.pedidos++; m.ingressos += (p.tickets || []).length || (p.itens || []).reduce((s, it) => s + it.qtd, 0);
-      m.volumeCobrado += p.total; m.repasseProdutores += valorProdutorPedido(p); m.taxaBruta += taxa; m.creditos += cred; m.gateway += gw; if (taxaGatewayReal(p) !== null) { m.gatewayReal += gw; m.pedidosReais = (m.pedidosReais || 0) + 1; }
+      m.volumeCobrado += p.total; m.repasseProdutores += valorProdutorPedido(p); m.taxaBruta += taxa; m.creditos += cred; m.gateway += gw; if (provedorDoPedidoGravado(p) === 'mercadopago') m.gwMp += gw; else m.gwAsaas += gw; m.tarifasRep += p.taxaPagamento || 0; if (taxaGatewayReal(p) !== null) { m.gatewayReal += gw; m.pedidosReais = (m.pedidosReais || 0) + 1; }
       const ev = EVENTOS.find(e => e.id === p.eventoId);
       const e = porEvento[p.eventoId] = porEvento[p.eventoId] || { eventoId: p.eventoId, eventoNome: ev?.nome || '—', organizadorId: ev?.organizadorId, pedidos: 0, volume: 0, taxaBruta: 0, creditos: 0, reembolsos: 0, gateway: 0 };
-      e.pedidos++; e.volume += valorProdutorPedido(p); e.taxaBruta += taxa; e.creditos += cred; e.gateway += gw;
-      const met = p.metodoEscolhido || 'nao_informado';
-      const mt = porMetodo[met] = porMetodo[met] || { metodo: met, pedidos: 0, volume: 0, gateway: 0 };
+      e.pedidos++; e.volume += valorProdutorPedido(p); e.taxaBruta += taxa; e.creditos += cred; e.gateway += gw; e.tarifas = (e.tarifas || 0) + (p.taxaPagamento || 0);
+      const met = p.metodoEscolhido || 'nao_informado', prov = provedorDoPedidoGravado(p);
+      const mt = porMetodo[prov + '|' + met] = porMetodo[prov + '|' + met] || { metodo: met, provedor: prov, pedidos: 0, volume: 0, gateway: 0 };
       mt.pedidos++; mt.volume += p.total; mt.gateway += gw;
+      const pv = porProvedor[prov] = porProvedor[prov] || { provedor: prov, pedidos: 0, volume: 0, gateway: 0, reais: 0, comissao: 0 };
+      pv.pedidos++; pv.volume += p.total; pv.gateway += gw; pv.comissao += taxa; if (taxaGatewayReal(p) !== null) pv.reais++;
     }
     const dataReemb = p.reembolsadoEm || dataPag; // pedidos antigos sem data de estorno: usa a data do pagamento
     if (p.status === 'reembolsado' && mesBR(dataReemb).slice(0, 4) === String(ano)) {
       const m = meses[parseInt(mesBR(dataReemb).slice(5, 7)) - 1];
-      m.repasseReembolsado += valorProdutorPedido(p);
+      m.repasseReembolsado += valorProdutorPedido(p); m.tarifasRepReemb += p.taxaPagamento || 0;
       const perdida = Math.max(0, taxaDoPedido(p) - (p.creditoAplicado || 0));
       m.reembolsos += perdida; m.qtdReembolsos++;
       const e = porEvento[p.eventoId]; if (e) e.reembolsos += perdida;
@@ -5007,16 +5120,17 @@ function calcularDRE(ano) {
     const futuro = chave > hojeMes;
     const receitaLiquida = m.taxaBruta - m.creditos - m.reembolsos;
     const impostoReceita = receitaLiquida * (cfg.impostoReceitaPercent || 0) / 100; // reembolso reduz a base
-    const margemContribuicao = receitaLiquida - m.gateway - impostoReceita;
+    const tarifasRepassadas = m.tarifasRep - m.tarifasRepReemb; // taxa de pagamento cobrada dos compradores (líquida de reembolsos)
+    const margemContribuicao = receitaLiquida - m.gateway + tarifasRepassadas - impostoReceita;
     const lancs = futuro ? [] : despesasDoMes(chave, hojeMes);
     const despesasPorCategoria = {};
     lancs.forEach(d => { despesasPorCategoria[d.categoria] = (despesasPorCategoria[d.categoria] || 0) + d.valor; });
     const despesas = lancs.reduce((s, d) => s + d.valor, 0);
     const resultadoOperacional = margemContribuicao - despesas;
     return {
-      mes: chave, futuro, pedidos: m.pedidos, ingressos: m.ingressos, volumeCobrado: r2(m.volumeCobrado), volumeBruto: r2(m.repasseProdutores), volumeReembolsado: r2(m.repasseReembolsado), volumeLiquido: r2(m.repasseProdutores - m.repasseReembolsado), repasseBruto: r2(m.repasseProdutores), repasseProdutores: r2(m.repasseProdutores - m.repasseReembolsado), gatewayReal: r2(m.gatewayReal), pedidosReais: m.pedidosReais || 0,
+      mes: chave, futuro, pedidos: m.pedidos, ingressos: m.ingressos, volumeCobrado: r2(m.volumeCobrado), volumeBruto: r2(m.repasseProdutores), volumeReembolsado: r2(m.repasseReembolsado), volumeLiquido: r2(m.repasseProdutores - m.repasseReembolsado), repasseBruto: r2(m.repasseProdutores), repasseProdutores: r2(m.repasseProdutores - m.repasseReembolsado), gatewayReal: r2(m.gatewayReal), pedidosReais: m.pedidosReais || 0, gatewayAsaas: r2(m.gwAsaas), gatewayMp: r2(m.gwMp),
       receitaBruta: r2(m.taxaBruta), creditos: r2(m.creditos), reembolsos: r2(m.reembolsos), qtdReembolsos: m.qtdReembolsos, receitaLiquida: r2(receitaLiquida),
-      gateway: r2(m.gateway), impostoReceita: r2(impostoReceita), margemContribuicao: r2(margemContribuicao),
+      gateway: r2(m.gateway), tarifasRepassadas: r2(tarifasRepassadas), impostoReceita: r2(impostoReceita), margemContribuicao: r2(margemContribuicao),
       despesas: r2(despesas), despesasPorCategoria: Object.fromEntries(Object.entries(despesasPorCategoria).map(([k, v]) => [k, r2(v)])),
       resultadoOperacional: r2(resultadoOperacional), impostoLucro: 0, lucroLiquido: r2(resultadoOperacional)
     };
@@ -5025,7 +5139,7 @@ function calcularDRE(ano) {
   if (dreMeses.reduce((s, m) => s + m.resultadoOperacional, 0) > 0 && cfg.impostoLucroPercent > 0) dreMeses.forEach(m => { m.impostoLucro = r2(m.resultadoOperacional * cfg.impostoLucroPercent / 100); m.lucroLiquido = r2(m.resultadoOperacional - m.impostoLucro); });
   const soma = campo => r2(dreMeses.reduce((s, m) => s + (m[campo] || 0), 0));
   const totais = {};
-  ['pedidos', 'ingressos', 'volumeCobrado', 'volumeBruto', 'volumeReembolsado', 'volumeLiquido', 'gatewayReal', 'pedidosReais', 'repasseBruto', 'repasseProdutores', 'receitaBruta', 'creditos', 'reembolsos', 'qtdReembolsos', 'receitaLiquida', 'gateway', 'impostoReceita', 'margemContribuicao', 'despesas', 'resultadoOperacional', 'impostoLucro', 'lucroLiquido'].forEach(c => totais[c] = soma(c));
+  ['pedidos', 'ingressos', 'volumeCobrado', 'volumeBruto', 'volumeReembolsado', 'volumeLiquido', 'gatewayReal', 'pedidosReais', 'gatewayAsaas', 'gatewayMp', 'repasseBruto', 'repasseProdutores', 'receitaBruta', 'creditos', 'reembolsos', 'qtdReembolsos', 'receitaLiquida', 'gateway', 'tarifasRepassadas', 'impostoReceita', 'margemContribuicao', 'despesas', 'resultadoOperacional', 'impostoLucro', 'lucroLiquido'].forEach(c => totais[c] = soma(c));
   const despesasPorCategoria = {};
   dreMeses.forEach(m => Object.entries(m.despesasPorCategoria).forEach(([k, v]) => { despesasPorCategoria[k] = r2((despesasPorCategoria[k] || 0) + v); }));
   const mesesDecorridos = String(ano) < hojeMes.slice(0, 4) ? 12 : String(ano) === hojeMes.slice(0, 4) ? parseInt(hojeMes.slice(5, 7)) : 0;
@@ -5063,7 +5177,7 @@ function calcularDRE(ano) {
   const eventosLista = Object.values(porEvento).map(e => {
     const receitaLiquida = e.taxaBruta - e.creditos - e.reembolsos;
     const prod = db.users.find(u => u.id === e.organizadorId);
-    return { eventoId: e.eventoId, eventoNome: e.eventoNome, organizadorNome: prod?.nomePublico || prod?.nome || '—', pedidos: e.pedidos, volume: r2(e.volume), receitaBruta: r2(e.taxaBruta), creditos: r2(e.creditos), reembolsos: r2(e.reembolsos), receitaLiquida: r2(receitaLiquida), gateway: r2(e.gateway), contribuicao: r2(receitaLiquida - e.gateway - receitaLiquida * (cfg.impostoReceitaPercent || 0) / 100) };
+    return { eventoId: e.eventoId, eventoNome: e.eventoNome, organizadorNome: prod?.nomePublico || prod?.nome || '—', pedidos: e.pedidos, volume: r2(e.volume), receitaBruta: r2(e.taxaBruta), creditos: r2(e.creditos), reembolsos: r2(e.reembolsos), receitaLiquida: r2(receitaLiquida), gateway: r2(e.gateway), contribuicao: r2(receitaLiquida - e.gateway + (e.tarifas || 0) - receitaLiquida * (cfg.impostoReceitaPercent || 0) / 100) };
   }).sort((a, b) => b.receitaLiquida - a.receitaLiquida);
   const produtores = {};
   eventosLista.forEach(e => { const k = e.organizadorNome; produtores[k] = produtores[k] || { produtorNome: k, eventos: 0, volume: 0, receitaLiquida: 0 }; produtores[k].eventos++; produtores[k].volume += e.volume; produtores[k].receitaLiquida += e.receitaLiquida; });
@@ -5074,19 +5188,20 @@ function calcularDRE(ano) {
     repasses: { valorIngressosVendidos: totais.repasseProdutores, adiantamentosPagos: adiantPagos, adiantamentosPendentes: adiantPendentes },
     porEvento: eventosLista, porProdutor: Object.values(produtores).map(p => ({ ...p, volume: r2(p.volume), receitaLiquida: r2(p.receitaLiquida) })).sort((a, b) => b.receitaLiquida - a.receitaLiquida).slice(0, 15),
     porMetodo: Object.values(porMetodo).map(m => ({ ...m, volume: r2(m.volume), gateway: r2(m.gateway) })).sort((a, b) => b.volume - a.volume),
+    porProvedor: Object.values(porProvedor).map(v => ({ ...v, volume: r2(v.volume), gateway: r2(v.gateway), comissao: r2(v.comissao), gatewayPercentDaComissao: v.comissao > 0 ? r2(v.gateway / v.comissao * 100) : null })).sort((a, b) => b.volume - a.volume),
     categoriasDespesa: CATEGORIAS_DESPESA
   };
 }
 function calcularTotaisSimples(ano, cfg, hojeMes) {
-  let receitaLiquida = 0, volume = 0, pedidos = 0, gateway = 0, despesas = 0;
+  let receitaLiquida = 0, volume = 0, pedidos = 0, gateway = 0, despesas = 0, tarifas = 0;
   PEDIDOS.forEach(p => {
     if (!(p.status === 'pago' || p.status === 'reembolsado') || !(p.total > 0) || p.mpPaymentId === 'CORTESIA') return;
-    if (mesBR(p.pagoEm || p.createdAt).slice(0, 4) === String(ano)) { pedidos++; volume += valorProdutorPedido(p); receitaLiquida += taxaDoPedido(p) - (p.creditoAplicado || 0); gateway += custoGatewayPedido(p, cfg); }
-    if (p.status === 'reembolsado' && mesBR(p.reembolsadoEm || p.pagoEm || p.createdAt).slice(0, 4) === String(ano)) { receitaLiquida -= Math.max(0, taxaDoPedido(p) - (p.creditoAplicado || 0)); volume -= valorProdutorPedido(p); }
+    if (mesBR(p.pagoEm || p.createdAt).slice(0, 4) === String(ano)) { pedidos++; volume += valorProdutorPedido(p); receitaLiquida += taxaDoPedido(p) - (p.creditoAplicado || 0); gateway += custoGatewayPedido(p, cfg); tarifas += p.taxaPagamento || 0; }
+    if (p.status === 'reembolsado' && mesBR(p.reembolsadoEm || p.pagoEm || p.createdAt).slice(0, 4) === String(ano)) { receitaLiquida -= Math.max(0, taxaDoPedido(p) - (p.creditoAplicado || 0)); volume -= valorProdutorPedido(p); tarifas -= p.taxaPagamento || 0; }
   });
   for (let i = 1; i <= 12; i++) { const ch = `${ano}-${String(i).padStart(2, '0')}`; if (ch <= hojeMes) despesas += despesasDoMes(ch, hojeMes).reduce((s, d) => s + d.valor, 0); }
   const imposto = receitaLiquida * (cfg.impostoReceitaPercent || 0) / 100;
-  const resOp = receitaLiquida - gateway - imposto - despesas;
+  const resOp = receitaLiquida - gateway + tarifas - imposto - despesas;
   const lucroLiquido = resOp - (resOp > 0 ? resOp * (cfg.impostoLucroPercent || 0) / 100 : 0);
   return { receitaLiquida: r2(receitaLiquida), volume: r2(volume), pedidos, lucroLiquido: r2(lucroLiquido) };
 }
@@ -5099,28 +5214,82 @@ app.get('/api/admin/dre', auth, adminOnly, (req, res) => {
 // Busca no Asaas a tarifa REAL dos pedidos antigos (que ainda não têm o valor líquido guardado). Roda em lotes
 // pra não estourar o limite da API; o admin clica de novo até zerar os pendentes.
 app.post('/api/admin/dre/sincronizar-taxas-asaas', auth, adminOnly, async (req, res) => {
-  if (!ASAAS_API_KEY) return res.status(400).json({ error: 'Chave do Asaas não configurada.' });
-  const pendentes = PEDIDOS.filter(p => (p.status === 'pago' || p.status === 'reembolsado') && p.total > 0 && p.mpPaymentId !== 'CORTESIA' && p.provedorPagamento === 'asaas' && !p.asaasPagamentos && !p.asaasSemTarifa);
+  const temAsaas = !!ASAAS_API_KEY, temMp = !!MP_PLATFORM_TOKEN;
+  if (!temAsaas && !temMp) return res.status(400).json({ error: 'Nenhum gateway configurado (Asaas ou Mercado Pago).' });
+  const ehMp = p => provedorDoPedidoGravado(p) === 'mercadopago' && /^\d+$/.test(String(p.mpPaymentId || ''));
+  const pendentes = PEDIDOS.filter(p => (p.status === 'pago' || p.status === 'reembolsado') && p.total > 0 && p.mpPaymentId !== 'CORTESIA' && (
+    (p.provedorPagamento === 'asaas' && temAsaas && !p.asaasPagamentos && !p.asaasSemTarifa) ||
+    (ehMp(p) && temMp && !p.mpPagamentos && !p.mpSemTarifa)));
   const lote = pendentes.slice(0, 40);
   let atualizados = 0, semDados = 0, falhas = 0;
   for (const p of lote) {
     try {
-      let lista = [];
-      if (p.checkoutSessionAsaas) { const r = await asaasFetch(`/payments?checkoutSession=${encodeURIComponent(p.checkoutSessionAsaas)}`); if (r.ok) lista = r.data.data || []; else { falhas++; continue; } }
-      if (!lista.length && p.mpPaymentId) { const r = await asaasFetch(`/payments/${encodeURIComponent(p.mpPaymentId)}`); if (r.ok && r.data && r.data.id) lista = [r.data]; else if (!p.checkoutSessionAsaas) { const r2 = await asaasFetch(`/payments?checkoutSession=${encodeURIComponent(p.mpPaymentId)}`); if (r2.ok) lista = r2.data.data || []; } }
-      const pagas = lista.filter(x => ['RECEIVED', 'CONFIRMED', 'RECEIVED_IN_CASH', 'REFUNDED'].includes(x.status));
-      let ok = false; pagas.forEach(x => { if (registrarTaxaAsaas(p, x)) ok = true; });
-      if (ok) atualizados++; else { p.asaasSemTarifa = true; semDados++; }
+      if (p.provedorPagamento === 'asaas') {
+        let lista = [];
+        if (p.checkoutSessionAsaas) { const r = await asaasFetch(`/payments?checkoutSession=${encodeURIComponent(p.checkoutSessionAsaas)}`); if (r.ok) lista = r.data.data || []; else { falhas++; continue; } }
+        if (!lista.length && p.mpPaymentId) { const r = await asaasFetch(`/payments/${encodeURIComponent(p.mpPaymentId)}`); if (r.ok && r.data && r.data.id) lista = [r.data]; else if (!p.checkoutSessionAsaas) { const r2 = await asaasFetch(`/payments?checkoutSession=${encodeURIComponent(p.mpPaymentId)}`); if (r2.ok) lista = r2.data.data || []; } }
+        const pagas = lista.filter(x => ['RECEIVED', 'CONFIRMED', 'RECEIVED_IN_CASH', 'REFUNDED'].includes(x.status));
+        let ok = false; pagas.forEach(x => { if (registrarTaxaAsaas(p, x)) ok = true; });
+        if (ok) atualizados++; else { p.asaasSemTarifa = true; semDados++; }
+      } else {
+        const r = await fetch(`${MP_API}/v1/payments/${encodeURIComponent(p.mpPaymentId)}`, { headers: { 'Authorization': `Bearer ${MP_PLATFORM_TOKEN}` } });
+        if (!r.ok) { if (r.status === 404) { p.mpSemTarifa = true; semDados++; } else falhas++; continue; }
+        const pay = await r.json();
+        if (registrarTaxaMP(p, pay)) atualizados++; else { p.mpSemTarifa = true; semDados++; }
+      }
     } catch (e) { falhas++; }
     await new Promise(r => setTimeout(r, 150));
   }
   persistPedidos();
-  registrarAuditoria(req.user, 'sincronizou_taxas_asaas', { atualizados, semDados, falhas });
+  registrarAuditoria(req.user, 'sincronizou_taxas_gateways', { atualizados, semDados, falhas });
   res.json({ ok: true, atualizados, semDados, falhas, restantes: Math.max(0, pendentes.length - lote.length) });
+});
+// ── Roteamento do PIX entre Asaas e Mercado Pago ──
+app.get('/api/admin/roteamento-pix', auth, adminOnly, (req, res) => {
+  const cfg = db.dreConfig || {}, rt = db.roteamentoPix || {}, fee = db.marketplaceFeePercent || 10;
+  const fixoA = cfg.gatewayPixFixo || 0, pA = (cfg.gatewayPixPercent || 0) / 100, fixoM = cfg.gatewayPixMpFixo || 0, pM = (cfg.gatewayPixMpPercent || 0) / 100;
+  // ponto em que as duas tarifas se igualam: fixoA + pA·T = fixoM + pM·T  →  abaixo dele o Mercado Pago é mais barato
+  const limiteSugerido = pM > pA && fixoA > fixoM ? Math.floor((fixoA - fixoM) / (pM - pA)) : null;
+  const exemplos = [30, 50, 100, 200, 300].map(ing => {
+    const total = r2(ing * (1 + fee / 100)), comissao = r2(ing * fee / 100);
+    const asaas = r2(fixoA + pA * total), mp = r2(fixoM + pM * total);
+    return { ingresso: ing, total, comissao, asaas, mp, asaasPercentDaComissao: comissao ? r2(asaas / comissao * 100) : null, mpPercentDaComissao: comissao ? r2(mp / comissao * 100) : null, usaMp: !!(rt.ativo && total < (rt.limiteTotal || 0)) };
+  });
+  res.json({ config: rt, provedorAtivo: db.provedorPagamento, mercadopagoConfigurado: !!MP_PLATFORM_TOKEN, webhookSecretConfigurado: !!MP_WEBHOOK_SECRET, asaasConfigurado: !!ASAAS_API_KEY, limiteSugerido, exemplos, premissas: { pixAsaasPercent: cfg.gatewayPixPercent || 0, pixAsaasFixo: fixoA, pixMpPercent: cfg.gatewayPixMpPercent || 0, pixMpFixo: fixoM } });
+});
+app.put('/api/admin/roteamento-pix', auth, adminOnly, (req, res) => {
+  const antes = { ...db.roteamentoPix }, novo = { ...antes };
+  if (req.body.limiteTotal !== undefined) {
+    const v = parseFloat(String(req.body.limiteTotal).replace(',', '.'));
+    if (!isFinite(v) || v < 1 || v > 5000) return res.status(400).json({ error: 'Limite inválido (use um valor entre R$ 1 e R$ 5.000).' });
+    novo.limiteTotal = Math.round(v * 100) / 100;
+  }
+  if (req.body.ativo !== undefined) {
+    novo.ativo = !!req.body.ativo;
+    if (novo.ativo && !MP_PLATFORM_TOKEN) return res.status(400).json({ error: 'MP_ACCESS_TOKEN não está configurado no servidor.' });
+    if (novo.ativo && db.provedorPagamento !== 'asaas') return res.status(400).json({ error: 'O roteamento só vale com o Asaas como provedor principal (Configurações › Provedor de pagamento).' });
+  }
+  db.roteamentoPix = novo; saveDB(db);
+  registrarAuditoria(req.user, 'alterou_roteamento_pix', { antes, depois: novo });
+  res.json({ ok: true, config: novo });
+});
+app.get('/api/admin/taxa-pagamento', auth, adminOnly, (req, res) => {
+  const cfg = db.dreConfig || {};
+  // prévia independente do liga/desliga: quanto seria a taxa sobre um ingresso de R$ 100 (+ comissão de R$ 10 = base R$ 110)
+  const previa = {};
+  ['pix', 'boleto', 'cartaoAvista', 'cartaoParcelado'].forEach(c => { const { p, f } = aliquotaTaxaPagamento(c, cfg); previa[c] = { percent: p, fixo: f, taxaSobre110: Math.round(((110 + f) / (1 - p / 100) - 110) * 100) / 100 }; });
+  res.json({ config: db.taxaPagamentoConfig, provedor: db.provedorPagamento, previa });
+});
+app.put('/api/admin/taxa-pagamento', auth, adminOnly, (req, res) => {
+  const antes = db.taxaPagamentoConfig, novo = { ...antes };
+  for (const k of ['ativo', 'pix', 'boleto', 'cartaoAvista', 'cartaoParcelado']) if (req.body[k] !== undefined) novo[k] = !!req.body[k];
+  db.taxaPagamentoConfig = novo; saveDB(db);
+  registrarAuditoria(req.user, 'alterou_taxa_pagamento', { antes, depois: novo });
+  res.json({ ok: true, config: novo });
 });
 app.get('/api/admin/dre/config', auth, adminOnly, (req, res) => res.json({ premissas: db.dreConfig, categorias: CATEGORIAS_DESPESA }));
 app.put('/api/admin/dre/config', auth, adminOnly, (req, res) => {
-  const campos = ['impostoReceitaPercent', 'impostoLucroPercent', 'gatewayPixPercent', 'gatewayPixFixo', 'gatewayCartaoPercent', 'gatewayCartaoFixo', 'gatewayBoletoPercent', 'gatewayBoletoFixo', 'gatewayOutroPercent', 'gatewayOutroFixo'];
+  const campos = ['impostoReceitaPercent', 'impostoLucroPercent', 'gatewayCartaoAvistaPercent', 'gatewayPixPercent', 'gatewayPixFixo', 'gatewayCartaoPercent', 'gatewayCartaoFixo', 'gatewayBoletoPercent', 'gatewayBoletoFixo', 'gatewayOutroPercent', 'gatewayOutroFixo', 'gatewayPixMpPercent', 'gatewayPixMpFixo', 'gatewayCartaoMpPercent'];
   const novo = { ...db.dreConfig };
   for (const c of campos) {
     if (req.body[c] === undefined) continue;
@@ -5178,7 +5347,10 @@ app.get('/api/admin/dre.csv', auth, adminOnly, (req, res) => {
     linha('(−) Créditos de indicação aplicados', 'creditos', -1),
     linha('(−) Reembolsos (taxa devolvida)', 'reembolsos', -1),
     linha('(=) RECEITA LÍQUIDA', 'receitaLiquida'),
-    linha('(−) Taxas de gateway (estimadas)', 'gateway', -1),
+    linha('(−) Taxas de gateway (reais + estimadas)', 'gateway', -1),
+    linha('      do qual Asaas', 'gatewayAsaas', -1),
+    linha('      do qual Mercado Pago', 'gatewayMp', -1),
+    linha('(+) Taxa de pagamento repassada aos compradores', 'tarifasRepassadas'),
     linha('(−) Impostos sobre receita (estimados)', 'impostoReceita', -1),
     linha('(=) MARGEM DE CONTRIBUIÇÃO', 'margemContribuicao'),
     linha('(−) Despesas operacionais', 'despesas', -1),
