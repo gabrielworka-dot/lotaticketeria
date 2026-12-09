@@ -5974,4 +5974,4 @@ setInterval(async () => {
       console.log(`[Reembolso Bar] ${eventosProcessados} evento(s) processado(s), ${pessoasReembolsadas} pessoa(s) reembolsada(s), total R$ ${valorTotalReembolsado.toFixed(2)}.`);
     }
   } catch (e) { console.error('[Reembolso Bar] Erro geral na rotina:', e.message); }
-}, 6 * 60 * 60 * 1000)
+}, 6 * 60 * 60 * 1000);
